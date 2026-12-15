@@ -7,26 +7,91 @@
 <title>אימות חשבון — השוואת עגלות</title>
 <style>
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: system-ui, 'Segoe UI', Arial, sans-serif; background: #f8fafc; color: #0f172a; }
-.card { max-width: 440px; margin: 16px; padding: 28px; border-radius: 16px; background: #fff; border: 1px solid #e8edf3; box-shadow: 0 10px 30px -14px rgba(6,78,59,.35); text-align: center; line-height: 1.6; }
+.card { max-width: 440px; width: 100%; margin: 16px; padding: 28px; border-radius: 16px; background: #fff; border: 1px solid #e8edf3; box-shadow: 0 10px 30px -14px rgba(6,78,59,.35); text-align: center; line-height: 1.6; box-sizing: border-box; }
 h1 { font-size: 22px; color: #047857; margin: 0 0 10px; }
 h1.err { color: #b91c1c; }
+form { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; text-align: right; }
+label { font-size: 13px; font-weight: 600; color: #334155; }
+input { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 15px; box-sizing: border-box; }
+button { margin-top: 6px; padding: 11px; border: 0; border-radius: 10px; background: #047857; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; }
+button:disabled { opacity: .6; cursor: default; }
+.err-msg { color: #b91c1c; font-size: 13px; min-height: 18px; }
 </style>
 </head>
 <body>
 <div class="card">
     <h1 id="title">האימייל אושר</h1>
     <p id="msg">אפשר לחזור לתוסף "השוואת עגלות סופר", לפתוח את ההגדרות ולהתחבר עם האימייל והסיסמה שבחרת.</p>
+    <form id="resetForm" hidden>
+        <label for="pw1">סיסמה חדשה (לפחות 8 תווים)</label>
+        <input id="pw1" type="password" minlength="8" autocomplete="new-password" required>
+        <label for="pw2">אימות סיסמה חדשה</label>
+        <input id="pw2" type="password" minlength="8" autocomplete="new-password" required>
+        <div id="resetErr" class="err-msg"></div>
+        <button id="resetBtn" type="submit">שמור סיסמה חדשה</button>
+    </form>
     <p id="sub">אפשר לסגור את הדף הזה.</p>
 </div>
 <script>
 (function () {
+    const SUPABASE_URL = 'https://icdethibkzwzguwmfoef.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_AOPxu8pmh_wCqqFFT_w_xg_NDvgf3da';
     const hash = location.hash || '';
+    const hp = new URLSearchParams(hash.replace(/^#/, ''));
     const query = new URLSearchParams(location.search);
     const title = document.getElementById('title');
     const msg = document.getElementById('msg');
     const sub = document.getElementById('sub');
+    const form = document.getElementById('resetForm');
 
-    if (hash.includes('access_token=')) {
+    if (hp.get('type') === 'recovery' && hp.get('access_token')) {
+        const token = hp.get('access_token');
+        document.title = 'איפוס סיסמה — השוואת עגלות';
+        title.textContent = 'בחירת סיסמה חדשה';
+        msg.textContent = 'הזן סיסמה חדשה לחשבון שלך (לפחות 8 תווים):';
+        sub.textContent = '';
+        form.hidden = false;
+
+        form.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const pw1 = document.getElementById('pw1').value;
+            const pw2 = document.getElementById('pw2').value;
+            const errEl = document.getElementById('resetErr');
+            const btn = document.getElementById('resetBtn');
+            errEl.textContent = '';
+            if (pw1.length < 8) { errEl.textContent = 'הסיסמה חייבת להכיל לפחות 8 תווים.'; return; }
+            if (pw1 !== pw2) { errEl.textContent = 'הסיסמאות לא תואמות.'; return; }
+            btn.disabled = true;
+            btn.textContent = 'שומר...';
+            try {
+                const r = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+                    method: 'PUT',
+                    headers: {
+                        apikey: SUPABASE_ANON_KEY,
+                        Authorization: `Bearer ${token}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ password: pw1 })
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) {
+                    errEl.textContent = d.msg || d.error_description || 'לא ניתן לעדכן את הסיסמה (אולי הקישור פג תוקף — שלח מייל איפוס חדש).';
+                    btn.disabled = false;
+                    btn.textContent = 'שמור סיסמה חדשה';
+                    return;
+                }
+                form.hidden = true;
+                title.textContent = 'הסיסמה עודכנה בהצלחה!';
+                msg.textContent = 'אפשר לחזור עכשיו לתוסף "השוואת עגלות סופר" ולהתחבר עם האימייל והסיסמה החדשה.';
+                sub.textContent = 'אפשר לסגור את הדף הזה.';
+                history.replaceState(null, '', location.pathname);
+            } catch (e) {
+                errEl.textContent = 'שגיאת תקשורת. נסה שוב.';
+                btn.disabled = false;
+                btn.textContent = 'שמור סיסמה חדשה';
+            }
+        });
+    } else if (hash.includes('access_token=')) {
         document.title = 'ההתחברות הושלמה — השוואת עגלות';
         title.textContent = 'ההתחברות הושלמה בהצלחה!';
         msg.textContent = 'ההתחברות הושלמה בהצלחה! אפשר לחזור לתוסף ולסגור לשונית זו.';
@@ -41,7 +106,7 @@ h1.err { color: #b91c1c; }
         document.title = 'האימייל אושר — השוואת עגלות';
         title.textContent = 'האימייל אושר';
         msg.textContent = 'אפשר לחזור לתוסף "השוואת עגלות סופר", לפתוח את ההגדרות ולהתחבר לחשבון שלך.';
-        sub.textContent = 'אפשר לסגור לשונית זו.';
+        sub.textContent = 'אפשר לסגור את הדף הזה.';
     }
 })();
 </script>
