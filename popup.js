@@ -1049,6 +1049,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
 
             // Rami Levy
             let chosenRamiCode = item.backup_target_code;
+            let chosenRamiBarcode = null;
             let ramiTotal = null;
             let ramiSource = 'database';
             let ramiSubName = null;
@@ -1077,6 +1078,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                                 ramiTotal = subLive.finalTotal;
                                 ramiSource = 'live-substitute';
                                 chosenRamiCode = String(subLive.id || subItem?.rami_levy_code || '');
+                                chosenRamiBarcode = cleanSub;
                                 ramiSubName = subItem?.name || null;
                                 break;
                             }
@@ -1193,6 +1195,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                 substitute_status: item.substitute_status,
                 ai_match: item.ai_match,
                 targetCode: chosenRamiCode,
+                rami_barcode: chosenRamiBarcode,
                 victory_code: chosenVictoryCode,
                 victory_retailer_id: chosenVictoryCode,
                 mck_code: chosenMCKCode,
@@ -1657,7 +1660,8 @@ function sendCartTo(storeKey, items) {
     const go = (data, url) => chrome.storage.local.set(data, () => openTab(url));
     if (storeKey === 'ramiLevy') {
         go({ savedCart: items.filter(i => !i.isRamiMissing && (i.targetCode || /^\d{7,14}$/.test(fullEan(i))) && i.quantity > 0).map(i => {
-            const barcode = fullEan(i);
+            const subBc = i.rami_barcode ? String(i.rami_barcode).replace(/^P_/, '').replace(/\D/g, '').replace(/^0+/, '') : '';
+            const barcode = subBc || fullEan(i);
             return { ...(i.targetCode ? { targetCode: i.targetCode } : {}), quantity: i.quantity, ...(barcode ? { barcode } : {}) };
         }) }, 'https://www.rami-levy.co.il/he/online/market');
     } else if (storeKey === 'victory') {

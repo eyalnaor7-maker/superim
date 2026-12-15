@@ -105,11 +105,12 @@ async function transferCartInstantly(cartItems) {
         let qty = cartItems[i].quantity !== undefined ? cartItems[i].quantity : 1;
         activeCodes.add(finalId);
 
-        // התיקון הקריטי: אם הכמות היא 0 (מחיקה), שולחים מספר 0 ולא "0.00"
+        // התיקון הקריטי: אם הכמות היא 0 (מחיקה), שולחים מספר 0 ולא "0.00"; אם שני מוצרים מתמפים לאותו תחליף — מסכמים כמות
         if (qty === 0) {
             itemsPayload[finalId] = 0;
         } else {
-            itemsPayload[finalId] = parseFloat(qty).toFixed(2);
+            const prev = parseFloat(itemsPayload[finalId]) || 0;
+            itemsPayload[finalId] = (prev + parseFloat(qty)).toFixed(2);
         }
     }
 
@@ -173,7 +174,8 @@ async function transferGuestCart(cartItems, rawState) {
         }
         let state = {};
         try { state = JSON.parse(rawState) || {}; } catch (e) { /* no usable state */ }
-        const store = String((state.cart && state.cart.storeId) || 331);
+        const savedBranchId = await new Promise(resolve => chrome.storage.sync.get(['userSettings'], r => resolve(r?.userSettings?.ramiLevy?.branchId || null)));
+        const store = String(savedBranchId || (state.cart && state.cart.storeId) || 331);
         const quantities = {};
         const barcodes = {};
         cartItems.forEach(i => {
@@ -181,7 +183,7 @@ async function transferGuestCart(cartItems, rawState) {
             const id = String(i.targetCode || bc || '');
             if (!id) return;
             const qty = i.quantity !== undefined ? Number(i.quantity) : 1;
-            if (qty > 0) quantities[id] = qty;
+            if (qty > 0) quantities[id] = (quantities[id] || 0) + qty;
             if (bc) barcodes[id] = bc;
         });
 
