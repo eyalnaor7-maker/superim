@@ -1,11 +1,16 @@
-window.addEventListener('load', function() {
+function initRamiLevy() {
     chrome.storage.local.get(['savedCart'], function(result) {
         if (result.savedCart && result.savedCart.length > 0) {
             transferCartInstantly(result.savedCart);
-            chrome.storage.local.remove(['savedCart']);
         }
     });
-});
+}
+
+if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    initRamiLevy();
+} else {
+    window.addEventListener('load', initRamiLevy);
+}
 
 async function transferCartInstantly(cartItems) {
     createStatusWindow();
@@ -80,7 +85,23 @@ async function transferCartInstantly(cartItems) {
     let itemsPayload = {};
     const activeCodes = new Set();
     for (let i = 0; i < cartItems.length; i++) {
-        let finalId = String(cartItems[i].targetCode);
+        let finalId = cartItems[i].targetCode ? String(cartItems[i].targetCode) : '';
+        if (!finalId && cartItems[i].barcode) {
+            try {
+                const bc = String(cartItems[i].barcode).replace(/\D/g, '').replace(/^0+/, '');
+                const cr = await fetch("https://www.rami-levy.co.il/api/catalog", {
+                    method: "POST",
+                    headers: { "accept": "application/json, text/plain, */*", "content-type": "application/json;charset=UTF-8", "locale": "he" },
+                    body: JSON.stringify({ q: bc, store: String(storeId), size: 6 })
+                });
+                if (cr.ok) {
+                    const cd = await cr.json();
+                    const hit = (cd?.data || []).find(p => p && String(p.barcode || '').replace(/\D/g, '').replace(/^0+/, '') === bc);
+                    if (hit?.id != null) finalId = String(hit.id);
+                }
+            } catch (e) {}
+        }
+        if (!finalId) continue;
         let qty = cartItems[i].quantity !== undefined ? cartItems[i].quantity : 1;
         activeCodes.add(finalId);
 
@@ -125,6 +146,7 @@ async function transferCartInstantly(cartItems) {
         });
 
         if (response.ok) {
+            chrome.storage.local.remove(['savedCart']);
             updateStatus("🎉 עבר בהצלחה! מרענן את העמוד...");
             setTimeout(() => {
                 window.location.reload();
@@ -142,31 +164,49 @@ async function transferCartInstantly(cartItems) {
 // Guest: the cart is kept only in localStorage["ramilevy"], so write it there.
 async function transferGuestCart(cartItems, rawState) {
     try {
+        // Wait for Rami Levy's SPA to hydrate its initial localStorage["ramilevy"] Vuex state before merging
+        if (!rawState) {
+            for (let w = 0; w < 20 && !rawState; w++) {
+                await new Promise(r => setTimeout(r, 200));
+                rawState = localStorage.getItem('ramilevy') || sessionStorage.getItem('ramilevy');
+            }
+        }
         let state = {};
         try { state = JSON.parse(rawState) || {}; } catch (e) { /* no usable state */ }
         const store = String((state.cart && state.cart.storeId) || 331);
         const quantities = {};
         const barcodes = {};
         cartItems.forEach(i => {
-            const id = String(i.targetCode);
+            const bc = i.barcode ? String(i.barcode).replace(/\D/g, '').replace(/^0+/, '') : '';
+            const id = String(i.targetCode || bc || '');
+            if (!id) return;
             const qty = i.quantity !== undefined ? Number(i.quantity) : 1;
             if (qty > 0) quantities[id] = qty;
-            if (i.barcode) barcodes[id] = String(i.barcode).replace(/\D/g, '');
+            if (bc) barcodes[id] = bc;
         });
 
         updateStatus("⚡ מביא פרטי מוצרים מהקטלוג...");
         const products = [];
         let missing = 0;
         for (const id of Object.keys(quantities)) {
-            // The site's own search finds a product by barcode; q=<id> is unconfirmed, so it is only the fallback.
-            const resp = await fetch("https://www.rami-levy.co.il/api/catalog", {
-                method: "POST",
-                headers: { "accept": "application/json, text/plain, */*", "content-type": "application/json;charset=UTF-8", "locale": "he" },
-                body: JSON.stringify({ q: barcodes[id] || id, store: store, size: 10 })
-            });
-            if (!resp.ok) { updateStatus(`❌ שגיאה ${resp.status} בקטלוג.`); return; }
-            const data = await resp.json();
-            const hit = ((data && data.data) || []).find(p => String(p.id) === id || (barcodes[id] && String(p.barcode) === barcodes[id]));
+            const normBc = v => String(v == null ? '' : v).replace(/\D/g, '').replace(/^0+/, '');
+            const bc = normBc(barcodes[id]);
+            const fullBc = (bc && bc.length >= 4 && bc.length <= 8) ? ('729' + bc.padStart(10, '0')) : bc;
+            const queries = Array.from(new Set([fullBc, bc, id].filter(Boolean)));
+            let hit = null;
+            for (const q of queries) {
+                const resp = await fetch("https://www.rami-levy.co.il/api/catalog", {
+                    method: "POST",
+                    headers: { "accept": "application/json, text/plain, */*", "content-type": "application/json;charset=UTF-8", "locale": "he" },
+                    body: JSON.stringify({ q, store: store, size: 10 })
+                });
+                if (!resp.ok) { updateStatus(`❌ שגיאה ${resp.status} בקטלוג.`); return; }
+                const data = await resp.json();
+                hit = ((data && data.data) || []).find(p =>
+                    String(p.id) === id || (fullBc && normBc(p.barcode) === fullBc) || (bc && normBc(p.barcode) === bc)
+                );
+                if (hit) break;
+            }
             if (hit) {
                 quantities[String(hit.id)] = quantities[id]; // a barcode match may carry a newer id than the saved one
                 products.push(hit);
@@ -176,15 +216,40 @@ async function transferGuestCart(cartItems, rawState) {
             updateStatus("⚠️ חלק מהמוצרים לא נמצאו בקטלוג ולא נוספו.");
         }
 
-        // start from an empty cart, so nothing that was there before stays (the delivery line is the site's own)
+        // Prefer direct Vuex store commit via rami_levy_main_helper.js (appears immediately and persists across reloads)
+        const itemsWithAmount = products.map(p => ({ ...p, amount: Number(quantities[String(p.id)]) || 1 }));
+        const vuexRes = await new Promise(resolve => {
+            const requestId = Math.random().toString(36).slice(2, 10);
+            const onMsg = ev => {
+                if (ev.source !== window || !ev.data || ev.data.source !== 'ramilevy-main' || ev.data.requestId !== requestId) return;
+                window.removeEventListener('message', onMsg);
+                resolve(ev.data);
+            };
+            window.addEventListener('message', onMsg);
+            window.postMessage({ source: 'ramilevy-isolated', action: 'SET_GUEST_CART', items: itemsWithAmount, requestId }, '*');
+            setTimeout(() => { window.removeEventListener('message', onMsg); resolve({ ok: false }); }, 7000);
+        });
+
+        if (vuexRes && vuexRes.ok) {
+            chrome.storage.local.remove(['savedCart']);
+            updateStatus(`🎉 ${itemsWithAmount.length} מוצרים הועברו לעגלה שלך!`);
+            setTimeout(() => { const el = document.getElementById('supermarket-status'); if (el) el.remove(); }, 3500);
+            return;
+        }
+
+        // Fallback if Vuex store was unavailable: merge into localStorage and reload
         if (state.cart && Array.isArray(state.cart.items)) state.cart.items = state.cart.items.filter(i => i && i.is_delivery);
         state = mergeGuestCart(state, products, quantities);
+        if (!state.cart.storeId) state.cart.storeId = Number(store);
         const json = JSON.stringify(state);
         localStorage.setItem('ramilevy', json);
+        chrome.storage.local.remove(['savedCart']);
         updateStatus("🎉 עבר בהצלחה! מרענן את העמוד...");
-        // right after loading, the site saves its own copy of the old cart (seen 2026-11-21); put ours back until the reload
-        const keep = setInterval(() => { if (localStorage.getItem('ramilevy') !== json) localStorage.setItem('ramilevy', json); }, 100);
-        setTimeout(() => { clearInterval(keep); window.location.reload(); }, 1500);
+        const pin = () => { if (localStorage.getItem('ramilevy') !== json) localStorage.setItem('ramilevy', json); };
+        const keep = setInterval(pin, 100);
+        window.addEventListener('beforeunload', pin);
+        window.addEventListener('pagehide', pin);
+        setTimeout(() => { pin(); clearInterval(keep); window.location.reload(); }, 1500);
     } catch (error) {
         updateStatus("❌ שגיאת רשת מול השרת.");
         console.error(error);

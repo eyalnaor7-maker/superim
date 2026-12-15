@@ -80,19 +80,65 @@ async function scanVictoryCart() {
         if (json?.status !== 'success') return [];
         const lines = json.data?.items || [];
 
+        const extractBarcodeFromLine = line => {
+            for (const direct of [line.sku, line.gtin, line.barcode]) {
+                const digits = String(direct == null ? '' : direct).replace(/\D/g, '');
+                if (digits.length >= 7 && digits.length <= 14) return digits;
+            }
+            const urls = [line.featuredImage, ...Object.values(line.featuredImageSizes || {})].filter(Boolean);
+            for (const u of urls) {
+                const s = String(u);
+                const m = s.match(/\/(?:product-images|gs1)\/(\d{7,14})\//) || s.match(/\/(\d{7,14})(?:_|\.|\/)/);
+                if (m) return m[1];
+            }
+            return null;
+        };
+
         const products = [];
+        const needAlgolia = [];
         lines.forEach(line => {
-            const m = String(line.featuredImage || '').match(/\/(?:product-images|gs1)\/(\d+)\//);
+            const bc = extractBarcodeFromLine(line);
             const quantity = Number(line.quantity) || 1;
             const lineTotal = line.totalSalePrice ?? line.totalPrice; // totalSalePrice exists only when a sale applies, and is what the shopper pays
             const total = lineTotal != null ? parseFloat(lineTotal) : (parseFloat(line.price) || 0) * quantity;
-            products.push({
-                code: m ? m[1] : 'victory-' + line.id, // no barcode in the image path: keep the line so weighed/AI matching can identify it
+            const entry = {
+                code: bc || 'victory-' + line.id,
+                victory_id: String(line.id || ''),
+                isWeight: !!line.isWeight,
                 name: line.name || 'מוצר',
                 quantity: quantity,
                 victory_total: total
-            });
+            };
+            products.push(entry);
+            if (!bc && !line.isWeight && line.name) needAlgolia.push(entry);
         });
+
+        // Recover exact barcode via Victory Algolia for items whose cart image URL did not carry the GS1 barcode
+        if (needAlgolia.length > 0) {
+            try {
+                const ALGOLIA_URL = 'https://QF3L7C47QU-dsn.algolia.net/1/indexes/*/queries?x-algolia-api-key=0abb07df3782882c383198f99009782d&x-algolia-application-id=QF3L7C47QU';
+                const ar = await fetch(ALGOLIA_URL, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        requests: needAlgolia.slice(0, 20).map(e => ({
+                            indexName: 'products',
+                            query: e.name,
+                            hitsPerPage: 6,
+                            page: 0
+                        }))
+                    })
+                });
+                if (ar.ok) {
+                    const ad = await ar.json();
+                    needAlgolia.slice(0, 20).forEach((entry, idx) => {
+                        const hits = ad?.results?.[idx]?.hits || [];
+                        const hit = hits.find(h => h && String(h.id) === entry.victory_id);
+                        const sku = String(hit?.sku || hit?.gtin || '').replace(/\D/g, '');
+                        if (sku.length >= 7 && sku.length <= 14) entry.code = sku;
+                    });
+                }
+            } catch (e) { }
+        }
         return products;
     } catch (e) {
         console.error('Error scanning Victory cart:', e);
@@ -210,7 +256,7 @@ async function scanMCKCart(settingsBranchId) {
                 const code = barcode ? String(barcode) : (product.id ? 'mck-' + product.id : null);
                 if (!code) return;
 
-                const name = product.name || 'מוצר';
+                const name = product.name || product.names?.[0]?.long || product.names?.[0]?.short || product.localName || line.name || 'מוצר';
                 if (name.includes('משלוח') || name.toLowerCase().includes('delivery') || name.toLowerCase().includes('shipping')) return;
                 const quantity = line.quantity || 1;
                 const finalTotal = extractLinePrice(line);

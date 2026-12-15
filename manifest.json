@@ -34,6 +34,15 @@
     },
     {
       "matches": [
+        "*://*.rami-levy.co.il/*"
+      ],
+      "js": [
+        "rami_levy_main_helper.js"
+      ],
+      "world": "MAIN"
+    },
+    {
+      "matches": [
         "*://*.victoryonline.co.il/*",
         "*://*.victory.co.il/*"
       ],

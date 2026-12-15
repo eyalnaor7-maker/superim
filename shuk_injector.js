@@ -4,7 +4,7 @@
 const MCK_RETAILER_ID = 1107;
 const MCK_APP_ID = 4;
 
-window.addEventListener('load', function () {
+function initMCK() {
     chrome.storage.local.get(['savedCartMCK', 'savedCartMCKAt'], function (result) {
         if (!result.savedCartMCK || result.savedCartMCK.length === 0) return;
         // the cart waits through the bot check and the login page; after 30 minutes it is stale and dropped
@@ -14,7 +14,13 @@ window.addEventListener('load', function () {
         }
         transferCartToMCK(result.savedCartMCK);
     });
-});
+}
+
+if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    initMCK();
+} else {
+    window.addEventListener('load', initMCK);
+}
 
 async function transferCartToMCK(cartItems) {
     createMCKStatusWindow();
@@ -96,9 +102,25 @@ async function transferCartToMCK(cartItems) {
 
     const linesPayload = [];
     let successCount = 0;
+    const normBc = v => String(v == null ? '' : v).replace(/^P_/, '').replace(/^0+/, '');
 
     for (const item of cartItems) {
-        const internalCode = item.mck_code || item.retailerProductId;
+        let internalCode = item.mck_code || item.retailerProductId;
+        if (!internalCode && (item.barcode || item.shufersal_code)) {
+            const want = normBc(item.barcode || item.shufersal_code);
+            if (/^\d{7,14}$/.test(want)) {
+                try {
+                    const url = `/v2/retailers/${MCK_RETAILER_ID}/branches/${branchId}/products/autocomplete?appId=${MCK_APP_ID}&query=${encodeURIComponent(want)}&from=0&size=8&isSearch=true&languageId=1`;
+                    const r = await fetch(url, { headers, credentials: 'include' });
+                    if (r.ok) {
+                        const d = await r.json();
+                        const prods = d?.suggestions?.suggestProducts?.products || [];
+                        const hit = prods.find(p => normBc(p.barcode) === want || normBc(p.localBarcode) === want);
+                        if (hit?.id) internalCode = hit.id;
+                    }
+                } catch (e) {}
+            }
+        }
 
         if (internalCode) {
             linesPayload.push({

@@ -3,11 +3,6 @@
 
 // ===== RAMI LEVY AGENT =====
 async function agentInsideCartEngine(itemsList, settingsStoreId) {
-    const itemsPayload = {};
-    itemsList.forEach(item => {
-        if (item.id) itemsPayload[item.id] = parseFloat(item.quantity).toFixed(2);
-    });
-
     let storeId = Number(settingsStoreId) || 331, secretToken = ''; // 331 is the store the site gives a guest
     try {
         const rlStorage = localStorage.getItem('ramilevy') || sessionStorage.getItem('ramilevy');
@@ -19,6 +14,59 @@ async function agentInsideCartEngine(itemsList, settingsStoreId) {
             }
         }
     } catch (e) {}
+
+    const normBc = v => String(v == null ? '' : v).replace(/^P_/, '').replace(/\D/g, '').replace(/^0+/, '');
+    const catalogHeaders = {
+        'Accept': 'application/json, text/plain, */*',
+        'Content-Type': 'application/json;charset=UTF-8',
+        'locale': 'he'
+    };
+
+    // Resolve live Rami Levy internal IDs for items not in Supabase DB (by exact barcode, or searchQuery for weighed staples)
+    const resolvedItems = itemsList.map(item => ({ ...item, resolvedId: item.id ? String(item.id) : null }));
+    const toResolve = resolvedItems.filter(item => !item.resolvedId && (normBc(item.barcode) || item.searchQuery));
+    const RESOLVE_BATCH = 5;
+    for (let i = 0; i < toResolve.length; i += RESOLVE_BATCH) {
+        const batch = toResolve.slice(i, i + RESOLVE_BATCH);
+        await Promise.all(batch.map(async item => {
+            const wantBc = normBc(item.barcode);
+            const q = wantBc || String(item.searchQuery || '').trim();
+            if (!q) return;
+            try {
+                const resp = await fetch('https://www.rami-levy.co.il/api/catalog', {
+                    method: 'POST',
+                    headers: catalogHeaders,
+                    body: JSON.stringify({ q, store: String(storeId), size: 6 })
+                });
+                if (!resp.ok) return;
+                const data = await resp.json();
+                const hits = Array.isArray(data?.data) ? data.data : [];
+                let hit = null;
+                if (wantBc) {
+                    hit = hits.find(p => p && normBc(p.barcode) === wantBc);
+                } else if (item.searchQuery) {
+                    const needle = String(item.searchQuery).trim();
+                    hit = hits.find(p => p && String(p.name || '').includes(needle)) || hits[0] || null;
+                }
+                if (hit?.id != null) item.resolvedId = String(hit.id);
+            } catch (e) {}
+        }));
+    }
+
+    const itemsPayload = {};
+    resolvedItems.forEach(item => {
+        if (item.resolvedId) itemsPayload[item.resolvedId] = parseFloat(item.quantity).toFixed(2);
+    });
+
+    if (Object.keys(itemsPayload).length === 0) {
+        return { delivery: null, results: resolvedItems.map(item => ({
+            id: item.resolvedId,
+            barcode: item.barcode || item.key || null,
+            finalTotal: 0,
+            quantity: item.quantity,
+            outOfStock: true
+        })) };
+    }
 
     const headers = {
         'Accept': 'application/json, text/plain, */*',
@@ -47,11 +95,12 @@ async function agentInsideCartEngine(itemsList, settingsStoreId) {
                 cartItemsMap[String(ci.id)] = ci;
             });
             const deliveryLine = (data?.items || []).find(ci => ci.is_delivery);
-            return { delivery: deliveryLine ? Number(deliveryLine.FormatedTotalPrice) : null, results: itemsList.map(item => {
-                const ci = cartItemsMap[item.id];
+            return { delivery: deliveryLine ? Number(deliveryLine.FormatedTotalPrice) : null, results: resolvedItems.map(item => {
+                const ci = item.resolvedId ? cartItemsMap[item.resolvedId] : null;
                 const isOutOfStock = !ci;
                 return {
-                    id: item.id,
+                    id: item.resolvedId,
+                    barcode: item.barcode || item.key || null,
                     finalTotal: isOutOfStock ? 0 : (ci ? ci.FormatedTotalPrice : 0),
                     quantity: ci ? ci.quantity : item.quantity,
                     outOfStock: isOutOfStock
@@ -62,8 +111,9 @@ async function agentInsideCartEngine(itemsList, settingsStoreId) {
         console.error('Cart API failed', e);
     }
 
-    return { delivery: null, results: itemsList.map(item => ({
-        id: item.id,
+    return { delivery: null, results: resolvedItems.map(item => ({
+        id: item.resolvedId,
+        barcode: item.barcode || item.key || null,
         finalTotal: 0,
         quantity: item.quantity,
         outOfStock: true
@@ -76,46 +126,63 @@ async function agentShufersalAgent(items) {
     const debug = {};
     const BATCH = 4;
 
+    const candidateCodes = (rawBarcode) => {
+        const clean = String(rawBarcode || '').trim().replace(/^P_/, '').replace(/\D/g, '').replace(/^0+/, '');
+        if (!clean) return [];
+        const list = [clean];
+        // Shufersal strips leading 7290+ on legacy Israeli EAN-13 barcodes (e.g. 7290000066318 -> P_66318, 7290004131074 -> P_4131074)
+        if (/^7290+/.test(clean)) {
+            const shortCode = clean.replace(/^7290+/, '');
+            if (shortCode && shortCode !== clean) list.push(shortCode);
+        } else if (clean.length >= 4 && clean.length <= 8) {
+            list.push('729' + clean.padStart(10, '0'));
+        }
+        return list;
+    };
+
+    async function searchShufersalJson(query) {
+        const response = await fetch(`/online/he/search/results?q=${encodeURIComponent(query)}:relevance&limit=6`, {
+            headers: { 'Accept': 'application/json' }
+        });
+        if (!response.ok) return [];
+        const ct = response.headers.get('content-type') || '';
+        if (!ct.includes('json')) return [];
+        const json = await response.json();
+        return Array.isArray(json?.results) ? json.results : [];
+    }
+
     async function fetchOne(item) {
-        const barcode = item.barcode || '';
-        const resultKey = barcode || item.key || item.searchQuery || '';
-        const queryText = barcode || item.searchQuery || item.name || '';
-        if (!queryText) return { barcode: resultKey, outOfStock: true };
+        const rawBarcode = String(item.barcode || '').trim();
+        const resultKey = rawBarcode || item.key || item.searchQuery || '';
+        const candidates = candidateCodes(rawBarcode);
 
-        const q = barcode ? (barcode.startsWith('P_') ? barcode : `P_${barcode}`) : '';
         try {
-            const response = await fetch(`/online/he/search?text=${encodeURIComponent(queryText)}`);
-            if (!response.ok) return { barcode: resultKey, outOfStock: true };
-
-            const htmlText = await response.text();
-            const parser = new DOMParser();
-            const doc = parser.parseFromString(htmlText, 'text/html');
-
-            let card = null;
-            if (barcode) {
-                // Only the result card of this exact barcode counts for barcoded products.
-                card = doc.querySelector(`li[data-product-code="${q}"]`) || doc.querySelector(`li[data-product-code="${barcode}"]`);
+            let hit = null;
+            if (candidates.length > 0) {
+                const wantSet = new Set(candidates.flatMap(c => [c, `P_${c}`]));
+                for (const term of candidates) {
+                    const list = await searchShufersalJson(term);
+                    hit = list.find(p => p && wantSet.has(String(p.code || '').trim())) || null;
+                    if (hit) break;
+                }
             } else if (item.searchQuery) {
-                // Weighed staple without a barcode: pick the first matching search result card.
-                const cards = Array.from(doc.querySelectorAll('li[data-product-code]'));
                 const needle = String(item.searchQuery).trim();
-                card = cards.find(c => (c.innerText || '').includes(needle)) || cards[0] || null;
+                const list = await searchShufersalJson(needle);
+                hit = list.find(p => p && p.stock?.stockLevelStatus?.code !== 'outOfStock' && String(p.name || '').includes(needle))
+                   || list.find(p => p && p.stock?.stockLevelStatus?.code !== 'outOfStock')
+                   || list[0] || null;
             }
 
-            const priceElem = card && (card.querySelector('.miglog-prod-totalPrize') ||
-                                       card.querySelector('.miglog-prod-totalPrice') ||
-                                       card.querySelector('.price') ||
-                                       card.querySelector('.total-price') ||
-                                       card.querySelector('.price-number'));
-            if (priceElem) {
-                let price = parseFloat(priceElem.innerText.replace(/[^\d.]/g, '')) || 0;
-                const discountElem = card.querySelector('.miglog-prod-totalDiscount') || card.querySelector('.discount');
-                if (discountElem) price -= parseFloat(discountElem.innerText.replace(/[^\d.]/g, '')) || 0;
-                return { barcode: resultKey, price, finalTotal: price * item.quantity, outOfStock: price <= 0 };
+            if (hit) {
+                const price = parseFloat(hit.effectivePrice?.value ?? hit.price?.value ?? 0) || 0;
+                const stockCode = hit.stock?.stockLevelStatus?.code || '';
+                const outOfStock = stockCode === 'outOfStock' || price <= 0;
+                const productCode = String(hit.code || '').trim();
+                return { barcode: resultKey, productCode, price, finalTotal: outOfStock ? 0 : price * item.quantity, outOfStock };
             }
             return { barcode: resultKey, outOfStock: true };
         } catch (e) {
-            console.error('[Shufersal Agent] Error fetching ' + queryText, e);
+            console.error('[Shufersal Agent] Error fetching ' + resultKey, e);
             return { barcode: resultKey, outOfStock: true };
         }
     }
@@ -283,6 +350,18 @@ async function agentMCKAgent(items, settingsBranchId) {
     }
 
     if (!branchId && settingsBranchId) branchId = Number(settingsBranchId);
+
+    if (!branchId) {
+        try {
+            const brResp = await fetch(`/v2/retailers/${MCK_RETAILER_ID}/branches?appId=${MCK_APP_ID}`, { headers: baseHeaders, credentials: 'include' });
+            if (brResp.ok && (brResp.headers.get('content-type') || '').includes('json')) {
+                const brData = await brResp.json();
+                const list = Array.isArray(brData) ? brData : (brData?.branches || brData?.data || []);
+                const active = list.find(b => b && b.isActive !== false && b.id) || list[0];
+                if (active?.id) branchId = Number(active.id);
+            }
+        } catch (e) {}
+    }
 
     const results = [];
     let foundCount = 0;

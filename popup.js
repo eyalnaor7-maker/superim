@@ -234,7 +234,7 @@ async function initSettings() {
     const mckNote = document.getElementById('noteMCK');
 
     // Reset notes
-    if (shufersalNote) shufersalNote.innerText = "מחיר ממאגר הנתונים";
+    if (shufersalNote) shufersalNote.innerText = "מחיר חי בזמן אמת";
     if (ramiNote) ramiNote.innerText = "מחיר חי בזמן אמת";
     if (victoryNote) victoryNote.innerText = "מחיר חי בזמן אמת";
     if (mckNote) mckNote.innerText = "מחיר חי בזמן אמת";
@@ -468,20 +468,37 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                 console.error("שגיאה בפנייה ל-Supabase (ramiLevy):", err);
             }
         } else if (codeStore === 'victory' || codeStore === 'machsaneiHashuk') {
-            const barcodesList = codes.map(c => c.startsWith('P_') ? c : `P_${c}`);
-            const queryParams = new URLSearchParams({
-                select: 'barcode,name,unit_qty,unit_type,store_products(store_name,store_code,price,updated_at),substitutes!substitutes_original_barcode_fkey(substitute_barcode_1,substitute_barcode_2,status)',
-                barcode: `in.(${barcodesList.join(',')})`
+            const barcodesSet = new Set();
+            codes.forEach(c => {
+                const s = String(c || '').trim();
+                const stripped = s.replace(/^P_/, '');
+                if (/^\d{4,14}$/.test(stripped)) {
+                    barcodesSet.add(`P_${stripped}`);
+                    const noZero = stripped.replace(/^0+/, '');
+                    if (noZero && noZero !== stripped) barcodesSet.add(`P_${noZero}`);
+                    if (/^7290+/.test(noZero)) {
+                        const shortCode = noZero.replace(/^7290+/, '');
+                        if (shortCode) barcodesSet.add(`P_${shortCode}`);
+                    }
+                }
             });
-            try {
-                const products = await fetch(`${SUPABASE_URL}/rest/v1/products?${queryParams}`, { headers }).then(r => r.ok ? r.json() : []);
-                products.forEach(p => {
-                    const xmlKey = p.barcode.startsWith('P_') ? p.barcode : `P_${p.barcode}`;
-                    const itemData = buildDbItemData(p);
-                    pricesData[xmlKey] = itemData;
+            const barcodesList = Array.from(barcodesSet);
+            if (barcodesList.length > 0) {
+                const queryParams = new URLSearchParams({
+                    select: 'barcode,name,unit_qty,unit_type,store_products(store_name,store_code,price,updated_at),substitutes!substitutes_original_barcode_fkey(substitute_barcode_1,substitute_barcode_2,status)',
+                    barcode: `in.(${barcodesList.join(',')})`
                 });
-            } catch (err) {
-                console.error("שגיאה בפנייה ל-Supabase:", err);
+                try {
+                    const products = await fetch(`${SUPABASE_URL}/rest/v1/products?${queryParams}`, { headers }).then(r => r.ok ? r.json() : []);
+                    products.forEach(p => {
+                        const xmlKey = p.barcode.startsWith('P_') ? p.barcode : `P_${p.barcode}`;
+                        const itemData = buildDbItemData(p);
+                        pricesData[xmlKey] = itemData;
+                        pricesData[xmlKey.replace('P_', '')] = itemData;
+                    });
+                } catch (err) {
+                    console.error("שגיאה בפנייה ל-Supabase:", err);
+                }
             }
         }
 
@@ -548,15 +565,38 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     shufersalCode = reverseMatch.shufersal_code;
                     cleanBarcode = shufersalCode.replace('P_', '');
                     dbItem = { ...reverseMatch, rami_levy_code: item.code };
+                } else {
+                    const rlBc = String(item.barcode || '').replace(/\D/g, '').replace(/^0+/, '');
+                    if (rlBc.length >= 7 && rlBc.length <= 14) {
+                        shufersalCode = `P_${rlBc}`;
+                        cleanBarcode = rlBc;
+                        dbItem = { name: item.name, rami_levy_code: item.code, substitutes: [] };
+                    }
                 }
             } else {
-                shufersalCode = item.code;
+                shufersalCode = String(item.code || '');
                 const xmlKey = shufersalCode.startsWith('P_') ? shufersalCode : `P_${shufersalCode}`;
-                dbItem = pricesData[shufersalCode] || pricesData[xmlKey];
-                cleanBarcode = shufersalCode.replace('P_', '');
-                if (!dbItem) {
-                    const matchingKey = Object.keys(pricesData).find(k => k.endsWith(cleanBarcode));
+                cleanBarcode = shufersalCode.replace(/^P_/, '');
+                const noZero = cleanBarcode.replace(/^0+/, '');
+                const shortCode = /^7290+/.test(noZero) ? noZero.replace(/^7290+/, '') : '';
+                const expandedEan = (/^\d{4,8}$/.test(noZero) && codeStore === 'shufersal') ? ('729' + noZero.padStart(10, '0')) : '';
+                dbItem = pricesData[shufersalCode] || pricesData[xmlKey] || pricesData[noZero] || pricesData[`P_${noZero}`]
+                    || (shortCode ? (pricesData[shortCode] || pricesData[`P_${shortCode}`]) : null)
+                    || (expandedEan ? (pricesData[expandedEan] || pricesData[`P_${expandedEan}`]) : null);
+                if (!dbItem && /^\d{4,14}$/.test(noZero)) {
+                    const matchingKey = Object.keys(pricesData).find(k => {
+                        const kn = k.replace(/^P_/, '').replace(/^0+/, '');
+                        return kn === noZero || (shortCode && kn === shortCode) || (expandedEan && kn === expandedEan);
+                    });
                     if (matchingKey) dbItem = pricesData[matchingKey];
+                }
+                // Even if the product is not in our Supabase catalog, a valid Israeli barcode can be priced live in every competing chain!
+                if (!dbItem && (/^\d{7,14}$/.test(noZero) || expandedEan)) {
+                    cleanBarcode = expandedEan || noZero;
+                    shufersalCode = shufersalCode.startsWith('P_') ? shufersalCode : `P_${noZero}`;
+                    dbItem = { name: item.name, substitutes: [] };
+                } else if (dbItem && (/^\d{7,14}$/.test(noZero) || expandedEan)) {
+                    cleanBarcode = expandedEan || noZero;
                 }
             }
 
@@ -570,7 +610,8 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     name: item.name,
                     quantity: item.quantity,
                     shufersal_code: shufersalCode,
-                    original_barcode: shufersalCode.startsWith('P_') ? shufersalCode : `P_${shufersalCode}`,
+                    clean_barcode: cleanBarcode,
+                    original_barcode: cleanBarcode ? `P_${cleanBarcode}` : (shufersalCode.startsWith('P_') ? shufersalCode : `P_${shufersalCode}`),
                     unit_qty: dbItem.unit_qty ?? null,
                     unit_type: dbItem.unit_type ?? null,
                     substitute_status: dbItem.substitute_status ?? null,
@@ -603,15 +644,20 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     }
                 }
 
-                if (activeStore !== 'ramiLevy' && dbItem.rami_levy_code) {
-                    itemsForRamiLevy.push({ id: String(dbItem.rami_levy_code), barcode: cleanBarcode, quantity: item.quantity });
+                if (activeStore !== 'ramiLevy' && (dbItem.rami_levy_code || cleanBarcode)) {
+                    itemsForRamiLevy.push({
+                        id: dbItem.rami_levy_code ? String(dbItem.rami_levy_code) : null,
+                        barcode: cleanBarcode,
+                        quantity: item.quantity
+                    });
                     if (dbItem.substitutes) {
                         dbItem.substitutes.forEach(subBarcode => {
                             const subItem = pricesData[subBarcode] || pricesData[subBarcode.startsWith('P_') ? subBarcode : `P_${subBarcode}`];
-                            if (subItem && subItem.rami_levy_code) {
+                            const cleanSub = subBarcode.replace(/^P_/, '');
+                            if (subItem?.rami_levy_code || /^\d{7,14}$/.test(cleanSub)) {
                                 itemsForRamiLevy.push({
-                                    id: String(subItem.rami_levy_code),
-                                    barcode: subBarcode.replace('P_', ''),
+                                    id: subItem?.rami_levy_code ? String(subItem.rami_levy_code) : null,
+                                    barcode: cleanSub,
                                     quantity: item.quantity
                                 });
                             }
@@ -705,10 +751,12 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                             quantity: item.quantity
                         });
                     }
-                    if (activeStore !== 'ramiLevy' && staple.rami_levy_id) {
+                    if (activeStore !== 'ramiLevy') {
                         itemsForRamiLevy.push({
-                            id: String(staple.rami_levy_id),
+                            id: staple.rami_levy_id ? String(staple.rami_levy_id) : null,
                             barcode: stapleKey,
+                            key: stapleKey,
+                            searchQuery: staple.search_query || staple.canonical_he,
                             quantity: item.quantity
                         });
                     }
@@ -788,8 +836,9 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
             const r = await fetchInHiddenWindow('https://www.shufersal.co.il/online/he/', agentShufersalAgent, [uncached.length ? uncached : itemsForShufersal.slice(0, 1)]);
             const ms = Date.now() - t0;
             const fresh = r?.results || [];
-            if (fresh.length) {
-                liveCache = mergePriceCache(liveCache, 'shufersal', branchKey, fresh.map(x => ({ ...x, code: x.barcode })));
+            const cacheableFresh = fresh.filter(x => x && !x.outOfStock && x.price > 0);
+            if (cacheableFresh.length) {
+                liveCache = mergePriceCache(liveCache, 'shufersal', branchKey, cacheableFresh.map(x => ({ ...x, code: x.barcode })));
             }
             if (r?.debug) {
                 shufersalDebug = r.debug;
@@ -805,8 +854,9 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
 
         if (activeStore !== 'ramiLevy' && compareRamiLevy && itemsForRamiLevy.length > 0) ask(async () => {
             const branchKey = us.ramiLevy?.branchId || 'default';
-            const { cachedResults, uncached } = splitWithCache('ramiLevy', branchKey, itemsForRamiLevy, it => it.id, (hit, it) => {
-                return Number(hit.cachedQty) === Number(it.quantity) ? hit : null;
+            const getKey = it => it.id || it.barcode || it.key;
+            const { cachedResults, uncached } = splitWithCache('ramiLevy', branchKey, itemsForRamiLevy, getKey, (hit, it) => {
+                return !hit.outOfStock && hit.finalTotal > 0 && Number(hit.cachedQty) === Number(it.quantity) ? hit : null;
             });
             const delivCache = !bypassCache ? getFreshCachedPrices(liveCache, 'ramiLevy', branchKey, ['__delivery__']).hits['__delivery__'] : null;
 
@@ -818,14 +868,15 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
             }
 
             const t0 = Date.now();
-            // Rami Levy cart promos can span multiple items; fetch uncached items (or all if any miss)
+            // Rami Levy cart promos can span multiple items; fetch all when any miss
             const toFetch = uncached.length ? itemsForRamiLevy : itemsForRamiLevy.slice(0, 1);
             const r = await fetchInHiddenWindow('https://www.rami-levy.co.il/he', agentInsideCartEngine, [toFetch, us.ramiLevy?.branchId || null]);
             const ms = Date.now() - t0;
-            const fresh = (r?.results || []).map(x => ({ ...x, code: x.id, cachedQty: x.quantity }));
+            const fresh = (r?.results || []).map(x => ({ ...x, code: x.id || x.barcode, cachedQty: x.quantity }));
             if (uncached.length && fresh.length) {
                 ramiLevyResults = fresh;
-                liveCache = mergePriceCache(liveCache, 'ramiLevy', branchKey, fresh);
+                const cacheable = fresh.filter(x => !x.outOfStock && x.finalTotal > 0);
+                if (cacheable.length) liveCache = mergePriceCache(liveCache, 'ramiLevy', branchKey, cacheable);
             } else {
                 ramiLevyResults = cachedResults;
             }
@@ -889,8 +940,9 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
             if (r?.results) {
                 fresh = r.results.map(x => x.outOfStock ? x : { ...x, finalTotal: victorySaleTotal(x.unitPrice, Number(x.quantity) || 1, x.sales) });
                 agentDebug = r.debug || null;
-                if (fresh.length) {
-                    liveCache = mergePriceCache(liveCache, 'victory', branchKey, fresh.map(x => ({ ...x, code: x.barcode })));
+                const cacheableV = fresh.filter(x => !x.outOfStock && x.unitPrice > 0);
+                if (cacheableV.length) {
+                    liveCache = mergePriceCache(liveCache, 'victory', branchKey, cacheableV.map(x => ({ ...x, code: x.barcode })));
                 }
             }
             victoryResults = [...cachedResults, ...fresh];
@@ -922,8 +974,9 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
             if (r?.results) {
                 fresh = r.results.map(x => ({ ...x, code: x.barcode, cachedQty: x.quantity }));
                 mckDebug = r.debug || null;
-                if (fresh.length) {
-                    liveCache = mergePriceCache(liveCache, 'machsaneiHashuk', branchKey, fresh);
+                const cacheableM = fresh.filter(x => !x.outOfStock && x.finalTotal > 0);
+                if (cacheableM.length) {
+                    liveCache = mergePriceCache(liveCache, 'machsaneiHashuk', branchKey, cacheableM);
                 }
             }
             mckResults = [...cachedResults, ...fresh];
@@ -951,7 +1004,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
         const outOfStockItems = [];
 
         for (const item of matchedItems) {
-            const barcode = item.shufersal_code.replace('P_', '');
+            const barcode = item.clean_barcode || item.shufersal_code.replace(/^P_/, '');
             const liveKey = item.weighed_key || barcode;
 
             // Shufersal
@@ -967,6 +1020,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                 if (shufersalLive && !shufersalLive.outOfStock) {
                     shufersalTotal = shufersalLive.finalTotal;
                     shufersalSource = 'live';
+                    if (shufersalLive.productCode) chosenShufersalBarcode = shufersalLive.productCode;
                 } else {
                     if (item.substitutes && item.substitutes.length > 0) {
                         for (const subBarcode of item.substitutes) {
@@ -975,7 +1029,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                             if (subLive && !subLive.outOfStock) {
                                 shufersalTotal = subLive.finalTotal;
                                 shufersalSource = 'live-substitute';
-                                chosenShufersalBarcode = cleanSub;
+                                chosenShufersalBarcode = subLive.productCode || cleanSub;
                                 const subItem = pricesData[subBarcode] || pricesData[subBarcode.startsWith('P_') ? subBarcode : `P_${subBarcode}`];
                                 if (subItem) shufersalSubName = subItem.name;
                                 break;
@@ -1002,23 +1056,29 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                 ramiTotal = item.rl_live_total;
                 ramiSource = 'live';
             } else if (compareRamiLevy) {
-                const ramiLive = ramiLevyResults.find(r => r.id === item.backup_target_code);
+                const ramiLive = ramiLevyResults.find(r =>
+                    (item.backup_target_code && r.id != null && String(r.id) === String(item.backup_target_code))
+                    || (r.barcode && (r.barcode === barcode || r.barcode === liveKey))
+                );
                 if (ramiLive && !ramiLive.outOfStock) {
                     ramiTotal = ramiLive.finalTotal;
                     ramiSource = 'live';
+                    if (ramiLive.id != null) chosenRamiCode = String(ramiLive.id);
                 } else {
                     if (item.substitutes && item.substitutes.length > 0) {
                         for (const subBarcode of item.substitutes) {
                             const subItem = pricesData[subBarcode] || pricesData[subBarcode.startsWith('P_') ? subBarcode : `P_${subBarcode}`];
-                            if (subItem && subItem.rami_levy_code) {
-                                const subLive = ramiLevyResults.find(r => r.id === String(subItem.rami_levy_code));
-                                if (subLive && !subLive.outOfStock) {
-                                    ramiTotal = subLive.finalTotal;
-                                    ramiSource = 'live-substitute';
-                                    chosenRamiCode = String(subItem.rami_levy_code);
-                                    ramiSubName = subItem.name;
-                                    break;
-                                }
+                            const cleanSub = subBarcode.replace(/^P_/, '');
+                            const subLive = ramiLevyResults.find(r =>
+                                (subItem?.rami_levy_code && r.id != null && String(r.id) === String(subItem.rami_levy_code))
+                                || (r.barcode && r.barcode === cleanSub)
+                            );
+                            if (subLive && !subLive.outOfStock) {
+                                ramiTotal = subLive.finalTotal;
+                                ramiSource = 'live-substitute';
+                                chosenRamiCode = String(subLive.id || subItem?.rami_levy_code || '');
+                                ramiSubName = subItem?.name || null;
+                                break;
                             }
                         }
                     }
@@ -1584,29 +1644,38 @@ async function askAiSubstitutes(items, saved, unknown = []) {
 // ===== SENDING A CART TO A CHAIN =====
 // The chain's content script (its *_injector.js) picks the cart up from storage and fills the cart on the site.
 function sendCartTo(storeKey, items) {
-    const clean = i => String(i.shufersal_code || '').replace('P_', '');
+    const clean = i => String(i.shufersal_code || '').replace(/^P_/, '');
+    const fullEan = i => {
+        const raw = String(i.original_barcode || i.shufersal_code || '').replace(/^P_/, '').replace(/\D/g, '').replace(/^0+/, '');
+        if (!raw) return '';
+        return (raw.length >= 4 && raw.length <= 8) ? ('729' + raw.padStart(10, '0')) : raw;
+    };
+    const isRealShufCode = c => {
+        const s = String(c || '');
+        return s && !s.startsWith('W_') && !s.startsWith('P_W_');
+    };
     const go = (data, url) => chrome.storage.local.set(data, () => openTab(url));
     if (storeKey === 'ramiLevy') {
-        go({ savedCart: items.filter(i => !i.isRamiMissing && i.targetCode && i.quantity > 0).map(i => {
-            const barcode = clean(i).replace(/\D/g, '');
-            return { targetCode: i.targetCode, quantity: i.quantity, ...(barcode ? { barcode } : {}) };
-        }) }, 'https://www.rami-levy.co.il/he');
+        go({ savedCart: items.filter(i => !i.isRamiMissing && (i.targetCode || /^\d{7,14}$/.test(fullEan(i))) && i.quantity > 0).map(i => {
+            const barcode = fullEan(i);
+            return { ...(i.targetCode ? { targetCode: i.targetCode } : {}), quantity: i.quantity, ...(barcode ? { barcode } : {}) };
+        }) }, 'https://www.rami-levy.co.il/he/online/market');
     } else if (storeKey === 'victory') {
-        go({ savedCartVictory: items.filter(i => !i.isVictoryMissing && (i.victory_code || clean(i)) && i.quantity > 0).map(i => ({
-            name: i.name, amount: i.quantity, quantity: i.quantity, shufersal_code: i.shufersal_code || '', barcode: clean(i),
+        go({ savedCartVictory: items.filter(i => !i.isVictoryMissing && (i.victory_code || /^\d{7,14}$/.test(fullEan(i)) || i.name) && i.quantity > 0).map(i => ({
+            name: i.name, amount: i.quantity, quantity: i.quantity, shufersal_code: i.shufersal_code || '', barcode: fullEan(i) || clean(i),
             victory_code: i.victory_code || i.victory_retailer_id || null,
             victory_retailer_id: i.victory_retailer_id || i.victory_code || null
         })) }, 'https://www.victoryonline.co.il');
     } else if (storeKey === 'machsaneiHashuk') {
-        // items without an internal code still go, so the site shows why nothing was added instead of staying silent
+        // items without an internal code still go, so the injector can resolve by barcode or report clearly
         go({ savedCartMCKAt: Date.now(), savedCartMCK: items.filter(i => !i.isMCKMissing && i.quantity > 0).map(i => ({
-            name: i.name, amount: i.quantity, quantity: i.quantity, shufersal_code: i.shufersal_code || '', barcode: clean(i),
+            name: i.name, amount: i.quantity, quantity: i.quantity, shufersal_code: i.shufersal_code || '', barcode: fullEan(i) || clean(i),
             mck_code: i.mck_code || i.mck_retailer_id || null,
             retailerProductId: i.mck_retailer_id || i.mck_code || null
         })) }, 'https://www.mck.co.il');
     } else {
-        go({ savedCartShufersal: items.filter(i => (i.shufersal_code || i.code) && i.quantity > 0).map(i => ({
-            shufersalCode: i.shufersal_code || i.code, shufersal_code: i.shufersal_code || i.code, quantity: i.quantity
+        go({ savedCartShufersal: items.filter(i => !i.isShufersalMissing && isRealShufCode(i.shufersal_code || i.code) && i.quantity > 0).map(i => ({
+            name: i.name, shufersalCode: i.shufersal_code || i.code, shufersal_code: i.shufersal_code || i.code, quantity: i.quantity
         })) }, 'https://www.shufersal.co.il/online/he/cart');
     }
 }

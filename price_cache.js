@@ -1,7 +1,7 @@
 // 15-minute live price cache helpers + chrome.storage.local wrapper.
 const PRICE_CACHE_TTL_MS = 15 * 60 * 1000;
 const PRICE_CACHE_MAX_ENTRIES = 600;
-const PRICE_CACHE_STORAGE_KEY = 'livePriceCache';
+const PRICE_CACHE_STORAGE_KEY = 'livePriceCacheV2';
 
 function makePriceCacheKey(storeKey, branchId, code) {
     const branch = branchId != null && String(branchId).trim() !== '' ? String(branchId).trim() : 'default';

@@ -19,7 +19,8 @@ function ramiCartLines(items) {
     // a line the site has not priced yet (just injected) only has the catalog unit price
     const total = i.finalCart?.FormatedTotalPrice ?? i.sumPrice ?? (parseFloat(p.price ?? p.finalPrice ?? 0) * quantity);
     const available = i.isAvailable !== false;
-    return { code: String(i.id), name: i.name, quantity, rami_levy_total: available ? Number(total) || 0 : 0, outOfStock: !available };
+    const bc = i.barcode != null ? String(i.barcode).replace(/\D/g, '') : '';
+    return { code: String(i.id), ...(bc ? { barcode: bc } : {}), name: i.name, quantity, rami_levy_total: available ? Number(total) || 0 : 0, outOfStock: !available };
   });
 }
 // The site keeps the delivery charge as a cart line marked is_delivery. Null when the cart has none.

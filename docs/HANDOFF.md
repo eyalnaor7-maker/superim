@@ -1,6 +1,6 @@
 # קובץ העברה — התוסף "השוואת עגלות סופר"
 
-עודכן: 2026-11-26 · ענף: `overhaul/stage-1-security` (מסונכרן עם GitHub) · גרסת manifest: 2.3 · בדיקות: 58 ב-JS + 8 ב-Python עוברות
+עודכן: 2026-12-15 · ענף: `overhaul/stage-1-security` (מסונכרן עם GitHub) · גרסת manifest: 2.3 · בדיקות: 60 ב-JS + 8 ב-Python עוברות + אימות מלא ב-Chrome אמיתי
 
 מי שממשיך (אדם או סוכן AI) קורא את המסמך הזה לפני כל דבר אחר. "נבדק" כאן אומר שנבדק בפועל, בתאריך שצוין. כל השאר מסומן כלא נבדק. היסטוריה מפורטת של השלבים הקודמים נמצאת בגרסאות קודמות של הקובץ הזה ב-git (למשל `git show eb2fa3b:docs/HANDOFF.md`).
 
@@ -50,7 +50,7 @@
 | `branch_service.js`, `cities.js` | סניפים ארציים לכל 4 הרשתות ורשימת 1,316 ערים |
 | `victory_match.js` | התאמת ויקטורי, מבצעי "N ב-X" (`victorySaleTotal`), דמי משלוח לפי יום (`deliveryFromDays`) |
 | `rami_guest.js` | עגלת אורח ברמי לוי, מחיר שורה (`ramiCartLines`), דמי משלוח (`ramiDeliveryFee`) |
-| `*_injector.js` | בונים את העגלה באתר הרשת מהעגלה ששמורה ב-`chrome.storage.local` |
+| `*_injector.js`, `shufersal_main_helper.js`, `rami_levy_main_helper.js` | בונים את העגלה באתר הרשת מהעגלה ששמורה ב-`chrome.storage.local` (כולל הזרקה ישירה ל-Vuex של רמי לוי) |
 | `sphere.js` | אנימציית כדור הנקודות בזמן טעינה |
 | `vendor/leaflet/` | Leaflet 1.9.4 למפה בהגדרות |
 | `supabase/functions/ai-substitutes/index.ts` | פונקציית השרת של ה-AI (גרסה 5 באוויר: מודל 3 שכבות, 3 חיפושים ביום, שמירה על תחליפים מאושרים) |
