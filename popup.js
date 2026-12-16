@@ -1629,15 +1629,17 @@ async function askAiSubstitutes(items, saved, unknown = []) {
         const { data: { session } } = await sb.auth.getSession();
         if (!session) { loginLink(msg); return; }
         const { ok, data } = await aiCall(session, {
-            items: items.slice(0, 8).map(i => ({ barcode: i.shufersal_code, name: i.name, missingIn: stores.filter(([flag]) => i[flag]).map(([, s]) => s) })),
+            items: items.slice(0, 8).map(i => ({ barcode: i.original_barcode || i.shufersal_code, name: i.name, missingIn: stores.filter(([flag]) => i[flag]).map(([, s]) => s) })),
             unknown: unknown.slice(0, Math.max(0, 8 - items.length))
         });
         showAiQuota(data.remaining);
         if (!ok || !data.ok) { msg.textContent = friendlyError(data.error || 'unavailable'); return; }
         const n = (data.found || []).length;
         if (!n) { msg.textContent = 'ה-AI לא מצא תחליפים מתאימים לסל הזה.'; return; }
-        msg.textContent = `נמצאו תחליפים ל-${n} מוצרים. משווים שוב...`;
-        setTimeout(() => compareCarts(saved, `ה-AI מצא תחליפים ל-${n} מוצרים, והם כבר בהשוואה הזו.`), 1500);
+        const topPick = data.found?.[0]?.substitutes?.[0];
+        const scoreHint = topPick?.score ? ` (ציון התאמה ${topPick.score}/100)` : '';
+        msg.textContent = `נמצאו תחליפים ל-${n} מוצרים${scoreHint}. משווים שוב...`;
+        setTimeout(() => compareCarts(saved, `ה-AI מצא תחליפים ל-${n} מוצרים${scoreHint}, והם כבר בהשוואה הזו.`, true), 1500);
     } catch (e) {
         console.error(e);
         msg.textContent = friendlyError('unavailable');
