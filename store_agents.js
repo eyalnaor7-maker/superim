@@ -467,6 +467,318 @@ async function agentMCKAgent(items, settingsBranchId) {
     return { results, debug: { token: !!token, branchId, userId, foundCount, totalItems: items.length, needsLogin: !token && !branchId } };
 }
 
+// ===== LIVE AI SUBSTITUTE SEARCH AGENTS (self-contained, read-only) =====
+
+async function agentShufersalLiveSearch(queryTasks) {
+    const hitsByItem = {};
+    const queryCache = {};
+    const uniqueQueries = [];
+    for (const task of (queryTasks || [])) {
+        for (const q of (task.queries || [])) {
+            const clean = String(q || '').trim();
+            if (clean && !(clean in queryCache)) {
+                queryCache[clean] = [];
+                uniqueQueries.push(clean);
+            }
+        }
+    }
+
+    const BATCH = 4;
+    for (let i = 0; i < uniqueQueries.length; i += BATCH) {
+        const batch = uniqueQueries.slice(i, i + BATCH);
+        await Promise.all(batch.map(async q => {
+            try {
+                const resp = await fetch(`/online/he/search/results?q=${encodeURIComponent(q)}:relevance&limit=8`, {
+                    headers: { 'Accept': 'application/json' }
+                });
+                if (!resp.ok || !(resp.headers.get('content-type') || '').includes('json')) return;
+                const json = await resp.json();
+                const list = Array.isArray(json?.results) ? json.results : [];
+                const parsed = [];
+                for (const p of list) {
+                    if (!p) continue;
+                    if (p.stock?.stockLevelStatus?.code === 'outOfStock') continue;
+                    const price = parseFloat(p.effectivePrice?.value ?? p.price?.value ?? 0) || 0;
+                    const name = String(p.name || '').trim();
+                    const storeCode = String(p.code || '').trim();
+                    const digits = storeCode.replace(/^P_/, '').replace(/\D/g, '').replace(/^0+/, '');
+                    if (!(price > 0) || !name || !/^\d{4,14}$/.test(digits)) continue;
+                    const barcode = (digits.length >= 4 && digits.length <= 8) ? ('729' + digits.padStart(10, '0')) : digits;
+                    parsed.push({ barcode, storeCode, name, price, store: 'shufersal' });
+                }
+                queryCache[q] = parsed;
+            } catch (e) {}
+        }));
+    }
+
+    for (const task of (queryTasks || [])) {
+        const seen = new Set();
+        const merged = [];
+        for (const q of (task.queries || [])) {
+            for (const h of (queryCache[String(q || '').trim()] || [])) {
+                if (seen.has(h.barcode)) continue;
+                seen.add(h.barcode);
+                merged.push(h);
+                if (merged.length >= 10) break;
+            }
+            if (merged.length >= 10) break;
+        }
+        hitsByItem[task.itemKey] = merged;
+    }
+    return { hitsByItem };
+}
+
+async function agentRamiLevyLiveSearch(queryTasks, settingsStoreId) {
+    let storeId = Number(settingsStoreId) || 331;
+    try {
+        const rlStorage = localStorage.getItem('ramilevy') || sessionStorage.getItem('ramilevy');
+        if (rlStorage) {
+            const parsed = JSON.parse(rlStorage);
+            if (parsed.authuser?.user?.store_id) storeId = Number(parsed.authuser.user.store_id);
+        }
+    } catch (e) {}
+
+    const hitsByItem = {};
+    const queryCache = {};
+    const uniqueQueries = [];
+    for (const task of (queryTasks || [])) {
+        for (const q of (task.queries || [])) {
+            const clean = String(q || '').trim();
+            if (clean && !(clean in queryCache)) {
+                queryCache[clean] = [];
+                uniqueQueries.push(clean);
+            }
+        }
+    }
+
+    const headers = {
+        'Accept': 'application/json, text/plain, */*',
+        'Content-Type': 'application/json;charset=UTF-8',
+        'locale': 'he'
+    };
+    const BATCH = 5;
+    for (let i = 0; i < uniqueQueries.length; i += BATCH) {
+        const batch = uniqueQueries.slice(i, i + BATCH);
+        await Promise.all(batch.map(async q => {
+            try {
+                const resp = await fetch('https://www.rami-levy.co.il/api/catalog', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ q, store: String(storeId), size: 8 })
+                });
+                if (!resp.ok) return;
+                const data = await resp.json();
+                const list = Array.isArray(data?.data) ? data.data : [];
+                const parsed = [];
+                for (const p of list) {
+                    if (!p || p.isOutOfStock === true || p.stock === 0) continue;
+                    const price = parseFloat(p.price?.price ?? p.price ?? 0) || 0;
+                    const name = String(p.name || '').trim();
+                    const barcode = String(p.barcode || '').replace(/\D/g, '').replace(/^0+/, '');
+                    if (!(price > 0) || !name || !/^\d{4,14}$/.test(barcode) || p.id == null) continue;
+                    parsed.push({ barcode, storeCode: String(p.id), name, price, store: 'rami_levy' });
+                }
+                queryCache[q] = parsed;
+            } catch (e) {}
+        }));
+    }
+
+    for (const task of (queryTasks || [])) {
+        const seen = new Set();
+        const merged = [];
+        for (const q of (task.queries || [])) {
+            for (const h of (queryCache[String(q || '').trim()] || [])) {
+                if (seen.has(h.barcode)) continue;
+                seen.add(h.barcode);
+                merged.push(h);
+                if (merged.length >= 10) break;
+            }
+            if (merged.length >= 10) break;
+        }
+        hitsByItem[task.itemKey] = merged;
+    }
+    return { hitsByItem };
+}
+
+async function agentVictoryLiveSearch(queryTasks, settingsBranchId) {
+    const branchId = String(settingsBranchId || '55');
+    const ALGOLIA_URL = 'https://QF3L7C47QU-dsn.algolia.net/1/indexes/*/queries?x-algolia-api-key=0abb07df3782882c383198f99009782d&x-algolia-application-id=QF3L7C47QU';
+    const hitsByItem = {};
+    const queryCache = {};
+    const uniqueQueries = [];
+    for (const task of (queryTasks || [])) {
+        for (const q of (task.queries || [])) {
+            const clean = String(q || '').trim();
+            if (clean && !(clean in queryCache)) {
+                queryCache[clean] = [];
+                uniqueQueries.push(clean);
+            }
+        }
+    }
+
+    for (let start = 0; start < uniqueQueries.length; start += 20) {
+        const batch = uniqueQueries.slice(start, start + 20);
+        try {
+            const resp = await fetch(ALGOLIA_URL, {
+                method: 'POST',
+                body: JSON.stringify({
+                    requests: batch.map(q => ({
+                        indexName: 'products',
+                        query: q,
+                        hitsPerPage: 8,
+                        page: 0,
+                        facetFilters: [[`inStockBranches:${branchId}`]],
+                        relevancyStrictness: 0
+                    }))
+                })
+            });
+            if (!resp.ok) continue;
+            const data = await resp.json();
+            if (data?.captchaAction) break;
+            batch.forEach((q, idx) => {
+                const hits = data?.results?.[idx]?.hits || [];
+                const parsed = [];
+                for (const h of hits) {
+                    if (!h || h.inStock === false) continue;
+                    const price = parseFloat(h.price) || 0;
+                    const name = String(h.name || '').trim();
+                    const barcode = String(h.sku || '').replace(/^P_/, '').replace(/\D/g, '').replace(/^0+/, '');
+                    if (!(price > 0) || !name || !/^\d{4,14}$/.test(barcode) || h.id == null) continue;
+                    parsed.push({ barcode, storeCode: String(h.id), name, price, store: 'victory' });
+                }
+                queryCache[q] = parsed;
+            });
+        } catch (e) {}
+    }
+
+    for (const task of (queryTasks || [])) {
+        const seen = new Set();
+        const merged = [];
+        for (const q of (task.queries || [])) {
+            for (const h of (queryCache[String(q || '').trim()] || [])) {
+                if (seen.has(h.barcode)) continue;
+                seen.add(h.barcode);
+                merged.push(h);
+                if (merged.length >= 10) break;
+            }
+            if (merged.length >= 10) break;
+        }
+        hitsByItem[task.itemKey] = merged;
+    }
+    return { hitsByItem };
+}
+
+async function agentMCKLiveSearch(queryTasks, settingsBranchId) {
+    const MCK_RETAILER_ID = 1107;
+    const MCK_APP_ID = 4;
+    const MCK_SEARCH_FILTERS = encodeURIComponent(JSON.stringify({
+        'must': {
+            'exists': ['family.id', 'family.categoriesPaths.id', 'branch.regularPrice'],
+            'term': { 'branch.isActive': true, 'branch.isVisible': true }
+        },
+        'mustNot': { 'term': { 'branch.regularPrice': 0, 'branch.isOutOfStock': true } }
+    }));
+
+    let token = '', branchId = null, userId = null;
+    for (const key of Object.keys(localStorage)) {
+        try {
+            const raw = localStorage.getItem(key);
+            if (!raw || raw.length < 4) continue;
+            if (/^[0-9a-f]{60,}$/.test(raw.trim())) { token = raw.trim(); continue; }
+            const p = JSON.parse(raw);
+            if (typeof p !== 'object' || !p) continue;
+            const t = p?.token || p?.authToken || p?.access_token || p?.user?.token || p?.accessToken || p?.auth?.token || p?.session?.token;
+            if (t && typeof t === 'string' && t.length > 40) token = t;
+            const uid = p?.userId || p?.user?.id || p?.id || p?.data?.userId || p?.session?.userId;
+            if (uid && !userId) userId = uid;
+            const bid = p?.branchId || p?.branch?.id || p?.selectedBranch?.id || p?.currentBranch?.id || p?.store?.branchId;
+            if (bid && !branchId) branchId = Number(bid);
+        } catch (e) {}
+    }
+
+    const baseHeaders = { 'Accept': 'application/json, text/plain, */*', 'Content-Type': 'application/json;charset=UTF-8' };
+    if (token) baseHeaders['Authorization'] = token.includes('Bearer') ? token : 'Bearer ' + token;
+    if (!branchId && settingsBranchId) branchId = Number(settingsBranchId);
+    if (!branchId) {
+        try {
+            const brResp = await fetch(`/v2/retailers/${MCK_RETAILER_ID}/branches?appId=${MCK_APP_ID}`, { headers: baseHeaders, credentials: 'include' });
+            if (brResp.ok && (brResp.headers.get('content-type') || '').includes('json')) {
+                const brData = await brResp.json();
+                const list = Array.isArray(brData) ? brData : (brData?.branches || brData?.data || []);
+                const active = list.find(b => b && b.isActive !== false && b.id) || list[0];
+                if (active?.id) branchId = Number(active.id);
+            }
+        } catch (e) {}
+    }
+
+    const hitsByItem = {};
+    if (!branchId) return { hitsByItem };
+
+    const queryCache = {};
+    const uniqueQueries = [];
+    for (const task of (queryTasks || [])) {
+        for (const q of (task.queries || [])) {
+            const clean = String(q || '').trim();
+            if (clean && !(clean in queryCache)) {
+                queryCache[clean] = [];
+                uniqueQueries.push(clean);
+            }
+        }
+    }
+
+    let blocked = false;
+    const searchBase = `/v2/retailers/${MCK_RETAILER_ID}/branches/${branchId}/products/autocomplete`;
+    const userParam = userId != null ? `&userId=${userId}` : '';
+    const BATCH = 4;
+    for (let i = 0; i < uniqueQueries.length; i += BATCH) {
+        if (blocked) break;
+        const batch = uniqueQueries.slice(i, i + BATCH);
+        await Promise.all(batch.map(async q => {
+            if (blocked) return;
+            try {
+                const url = `${searchBase}?appId=${MCK_APP_ID}&filters=${MCK_SEARCH_FILTERS}&query=${encodeURIComponent(q)}&from=0&size=8&isSearch=true&languageId=1${userParam}`;
+                const resp = await fetch(url, { headers: baseHeaders, credentials: 'include' });
+                if ([401, 403, 429].includes(resp.status) || !(resp.headers.get('content-type') || '').includes('json')) {
+                    blocked = true;
+                    return;
+                }
+                if (!resp.ok) return;
+                const data = await resp.json();
+                const products = data?.suggestions?.suggestProducts?.products || [];
+                const parsed = [];
+                for (const p of products) {
+                    if (!p || p.branch?.isOutOfStock === true) continue;
+                    const price = parseFloat(p.branch?.salePrice ?? p.branch?.regularPrice ?? p.branch?.price ?? 0) || 0;
+                    const name = String(p.name || '').trim();
+                    const barcode = String(p.barcode || p.localBarcode || '').replace(/^P_/, '').replace(/\D/g, '').replace(/^0+/, '');
+                    if (!(price > 0) || !name || !/^\d{4,14}$/.test(barcode) || p.id == null) continue;
+                    parsed.push({ barcode, storeCode: String(p.id), name, price, store: 'machsanei_hashuk' });
+                }
+                queryCache[q] = parsed;
+            } catch (e) {}
+        }));
+    }
+
+    for (const task of (queryTasks || [])) {
+        const seen = new Set();
+        const merged = [];
+        for (const q of (task.queries || [])) {
+            for (const h of (queryCache[String(q || '').trim()] || [])) {
+                if (seen.has(h.barcode)) continue;
+                seen.add(h.barcode);
+                merged.push(h);
+                if (merged.length >= 10) break;
+            }
+            if (merged.length >= 10) break;
+        }
+        hitsByItem[task.itemKey] = merged;
+    }
+    return { hitsByItem };
+}
+
 if (typeof module !== 'undefined') {
-    module.exports = { agentInsideCartEngine, agentShufersalAgent, agentVictoryAgent, agentMCKAgent };
+    module.exports = {
+        agentInsideCartEngine, agentShufersalAgent, agentVictoryAgent, agentMCKAgent,
+        agentShufersalLiveSearch, agentRamiLevyLiveSearch, agentVictoryLiveSearch, agentMCKLiveSearch
+    };
 }

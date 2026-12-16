@@ -62,6 +62,10 @@ const sb = (() => {
     }
     async function signInWithGoogle() {
         if (!chrome.tabs) return { data: null, error: { status: 0, code: 'unavailable' } };
+        const { data: authSettings } = await call('/auth/v1/settings', undefined, undefined, 'GET');
+        if (authSettings?.external && authSettings.external.google === false) {
+            return { data: null, error: { status: 400, code: 'provider_not_enabled' } };
+        }
         const currentTab = (await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []))[0] || null;
         let authTab;
         try {
@@ -90,14 +94,13 @@ const sb = (() => {
                 if (tabId !== authTab.id) return;
                 const tabUrl = changeInfo.url || tab?.url || '';
                 if (!tabUrl.startsWith(CONFIRM_URL)) return;
-                if (tabUrl.includes('#access_token=')) {
-                    const parsed = parseOAuthHash(tabUrl);
+                const parsed = parseOAuthHash(tabUrl);
+                if (parsed) {
                     chrome.tabs.remove(authTab.id).catch(() => {});
                     restoreFocus();
-                    if (!parsed) return finish({ data: null, error: { status: 400, code: 'unavailable' } });
                     return finish({ data: parsed, error: null });
                 }
-                if (tabUrl.includes('error=')) {
+                if (tabUrl.includes('error=') || tabUrl.includes('error_description=')) {
                     chrome.tabs.remove(authTab.id).catch(() => {});
                     restoreFocus();
                     return finish({ data: null, error: { status: 400, code: 'unavailable' } });
@@ -165,7 +168,8 @@ const FRIENDLY_ERRORS = {
     rate_limited: 'יותר מדי ניסיונות. נסו שוב בעוד כמה דקות.',
     user_exists: 'כבר קיים חשבון עם האימייל הזה. נסו להתחבר.',
     oauth_cancelled: 'ההתחברות עם Google בוטלה.',
-    oauth_timeout: 'ההתחברות עם Google לא הושלמה בזמן. נסו שוב.'
+    oauth_timeout: 'ההתחברות עם Google לא הושלמה בזמן. נסו שוב.',
+    provider_not_enabled: 'התחברות עם Google עדיין לא הופעלה בשרת. אפשר להתחבר עם אימייל וסיסמה.'
 };
 
 // Accepts a code string or a supabase-js auth error ({ code, status }).

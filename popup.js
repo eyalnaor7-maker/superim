@@ -26,6 +26,7 @@ function buildDbItemData(p) {
         unit_qty: p.unit_qty != null ? Number(p.unit_qty) : null,
         unit_type: p.unit_type || null,
         substitute_status: activeSub?.status || null,
+        sub2_type: activeSub?.sub2_type || null,
         shufersal_price: null,
         rami_levy_price: null,
         rami_levy_code: null,
@@ -171,6 +172,7 @@ function findShufersalDataByRamiLevy(ramiLevyCode, pricesData) {
                 unit_qty: itemData.unit_qty ?? null,
                 unit_type: itemData.unit_type ?? null,
                 substitute_status: itemData.substitute_status ?? null,
+                sub2_type: itemData.sub2_type ?? null,
                 victory_code: itemData.victory_code,
                 shufersal_price: itemData.shufersal_price,
                 victory_price: itemData.victory_price,
@@ -428,7 +430,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                 }
             });
             const queryParams = new URLSearchParams({
-                select: 'barcode,name,unit_qty,unit_type,store_products(store_name,store_code,price,updated_at),substitutes!substitutes_original_barcode_fkey(substitute_barcode_1,substitute_barcode_2,status)',
+                select: 'barcode,name,unit_qty,unit_type,store_products(store_name,store_code,price,updated_at),substitutes!substitutes_original_barcode_fkey(substitute_barcode_1,substitute_barcode_2,status,sub2_type)',
                 barcode: `in.(${barcodesList.join(',')})`
             });
             try {
@@ -448,7 +450,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                 dbQueryCodes.push(c, c.startsWith('P_') ? c.substring(2) : 'P_' + c);
             });
             const queryParams = new URLSearchParams({
-                select: 'store_code,products(barcode,name,unit_qty,unit_type,store_products(store_name,store_code,price,updated_at),substitutes!substitutes_original_barcode_fkey(substitute_barcode_1,substitute_barcode_2,status))',
+                select: 'store_code,products(barcode,name,unit_qty,unit_type,store_products(store_name,store_code,price,updated_at),substitutes!substitutes_original_barcode_fkey(substitute_barcode_1,substitute_barcode_2,status,sub2_type))',
                 store_name: 'eq.rami_levy',
                 store_code: `in.(${dbQueryCodes.join(',')})`
             });
@@ -485,7 +487,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
             const barcodesList = Array.from(barcodesSet);
             if (barcodesList.length > 0) {
                 const queryParams = new URLSearchParams({
-                    select: 'barcode,name,unit_qty,unit_type,store_products(store_name,store_code,price,updated_at),substitutes!substitutes_original_barcode_fkey(substitute_barcode_1,substitute_barcode_2,status)',
+                    select: 'barcode,name,unit_qty,unit_type,store_products(store_name,store_code,price,updated_at),substitutes!substitutes_original_barcode_fkey(substitute_barcode_1,substitute_barcode_2,status,sub2_type)',
                     barcode: `in.(${barcodesList.join(',')})`
                 });
                 try {
@@ -615,6 +617,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     unit_qty: dbItem.unit_qty ?? null,
                     unit_type: dbItem.unit_type ?? null,
                     substitute_status: dbItem.substitute_status ?? null,
+                    sub2_type: dbItem.sub2_type ?? null,
                     ai_match: item.ai_match || null,
                     shufersal_total: s_total,
                     shufersal_price_unit: dbItem.shufersal_price != null ? dbItem.shufersal_price : null,
@@ -674,13 +677,14 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     });
                     if (dbItem.substitutes) {
                         dbItem.substitutes.forEach(subBarcode => {
+                            const cleanSub = String(subBarcode).replace(/^P_/, '');
                             const subItem = pricesData[subBarcode] || pricesData[subBarcode.startsWith('P_') ? subBarcode : `P_${subBarcode}`];
-                            if (subItem) {
+                            if (subItem || /^\d{4,14}$/.test(cleanSub)) {
                                 itemsForVictory.push({
-                                    barcode: subBarcode.replace('P_', ''),
-                                    name: `[תחליף] ${subItem.name}`,
+                                    barcode: cleanSub,
+                                    name: `[תחליף] ${subItem?.name || item.name}`,
                                     quantity: item.quantity,
-                                    retailerProductId: subItem.victory_retailer_id || null
+                                    retailerProductId: subItem?.victory_retailer_id || null
                                 });
                             }
                         });
@@ -696,11 +700,12 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     });
                     if (dbItem.substitutes) {
                         dbItem.substitutes.forEach(subBarcode => {
+                            const cleanSub = String(subBarcode).replace(/^P_/, '');
                             const subItem = pricesData[subBarcode] || pricesData[subBarcode.startsWith('P_') ? subBarcode : `P_${subBarcode}`];
-                            if (subItem) {
+                            if (subItem || /^\d{4,14}$/.test(cleanSub)) {
                                 itemsForMCK.push({
-                                    barcode: subBarcode.replace('P_', ''),
-                                    name: subItem.name,
+                                    barcode: cleanSub,
+                                    name: subItem?.name || item.name,
                                     quantity: item.quantity,
                                     retailerProductId: null
                                 });
@@ -1006,12 +1011,14 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
         for (const item of matchedItems) {
             const barcode = item.clean_barcode || item.shufersal_code.replace(/^P_/, '');
             const liveKey = item.weighed_key || barcode;
+            const subOptions = {};
 
             // Shufersal
             let chosenShufersalBarcode = barcode;
             let shufersalTotal = null;
             let shufersalSource = 'database';
             let shufersalSubName = null;
+            let shufersalSubRole = null;
             if (activeStore === 'shufersal') {
                 shufersalTotal = item.shufersal_total;
                 shufersalSource = 'live';
@@ -1022,19 +1029,18 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     shufersalSource = 'live';
                     if (shufersalLive.productCode) chosenShufersalBarcode = shufersalLive.productCode;
                 } else {
-                    if (item.substitutes && item.substitutes.length > 0) {
-                        for (const subBarcode of item.substitutes) {
-                            const cleanSub = subBarcode.replace('P_', '');
-                            const subLive = shufersalResults.find(r => r.barcode === cleanSub);
-                            if (subLive && !subLive.outOfStock) {
-                                shufersalTotal = subLive.finalTotal;
-                                shufersalSource = 'live-substitute';
-                                chosenShufersalBarcode = subLive.productCode || cleanSub;
-                                const subItem = pricesData[subBarcode] || pricesData[subBarcode.startsWith('P_') ? subBarcode : `P_${subBarcode}`];
-                                if (subItem) shufersalSubName = subItem.name;
-                                break;
-                            }
-                        }
+                    const opts = buildStoreSubOptions(
+                        item.substitutes, item.sub2_type, item.quantity,
+                        (_raw, cleanSub) => shufersalResults.find(r => r.barcode === cleanSub),
+                        pricesData
+                    );
+                    if (opts.length > 0) {
+                        subOptions.shufersal = opts;
+                        shufersalTotal = opts[0].total;
+                        shufersalSource = 'live-substitute';
+                        chosenShufersalBarcode = opts[0].code;
+                        shufersalSubName = opts[0].name || null;
+                        shufersalSubRole = opts[0].role;
                     }
                     if (!shufersalTotal) {
                         if (shufersalLive && shufersalLive.outOfStock) {
@@ -1053,6 +1059,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
             let ramiTotal = null;
             let ramiSource = 'database';
             let ramiSubName = null;
+            let ramiSubRole = null;
             if (activeStore === 'ramiLevy') {
                 ramiTotal = item.rl_live_total;
                 ramiSource = 'live';
@@ -1066,23 +1073,25 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     ramiSource = 'live';
                     if (ramiLive.id != null) chosenRamiCode = String(ramiLive.id);
                 } else {
-                    if (item.substitutes && item.substitutes.length > 0) {
-                        for (const subBarcode of item.substitutes) {
-                            const subItem = pricesData[subBarcode] || pricesData[subBarcode.startsWith('P_') ? subBarcode : `P_${subBarcode}`];
-                            const cleanSub = subBarcode.replace(/^P_/, '');
-                            const subLive = ramiLevyResults.find(r =>
+                    const opts = buildStoreSubOptions(
+                        item.substitutes, item.sub2_type, item.quantity,
+                        (rawBc, cleanSub) => {
+                            const subItem = pricesData[rawBc] || pricesData[rawBc.startsWith('P_') ? rawBc : `P_${rawBc}`];
+                            return ramiLevyResults.find(r =>
                                 (subItem?.rami_levy_code && r.id != null && String(r.id) === String(subItem.rami_levy_code))
                                 || (r.barcode && r.barcode === cleanSub)
                             );
-                            if (subLive && !subLive.outOfStock) {
-                                ramiTotal = subLive.finalTotal;
-                                ramiSource = 'live-substitute';
-                                chosenRamiCode = String(subLive.id || subItem?.rami_levy_code || '');
-                                chosenRamiBarcode = cleanSub;
-                                ramiSubName = subItem?.name || null;
-                                break;
-                            }
-                        }
+                        },
+                        pricesData
+                    );
+                    if (opts.length > 0) {
+                        subOptions.ramiLevy = opts;
+                        ramiTotal = opts[0].total;
+                        ramiSource = 'live-substitute';
+                        chosenRamiCode = opts[0].ramiId || '';
+                        chosenRamiBarcode = opts[0].barcode;
+                        ramiSubName = opts[0].name || null;
+                        ramiSubRole = opts[0].role;
                     }
                     if (!ramiTotal) {
                         if (ramiLive && ramiLive.outOfStock) {
@@ -1100,6 +1109,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
             let victoryTotal = null;
             let victorySource = 'database';
             let victorySubName = null;
+            let victorySubRole = null;
             if (activeStore === 'victory') {
                 victoryTotal = item.v_live_total;
                 victorySource = 'live';
@@ -1110,21 +1120,18 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     victorySource = 'live';
                     chosenVictoryCode = victoryLive.retailerProductId || null;
                 } else {
-                    if (item.substitutes && item.substitutes.length > 0) {
-                        for (const subBarcode of item.substitutes) {
-                            const subItem = pricesData[subBarcode] || pricesData[subBarcode.startsWith('P_') ? subBarcode : `P_${subBarcode}`];
-                            if (subItem) {
-                                const cleanSub = subBarcode.replace('P_', '');
-                                const subLive = victoryResults.find(r => r.barcode === cleanSub);
-                                if (subLive && !subLive.outOfStock) {
-                                    victoryTotal = subLive.finalTotal;
-                                    victorySource = 'live-substitute';
-                                    chosenVictoryCode = subLive.retailerProductId || null;
-                                    victorySubName = subItem.name;
-                                    break;
-                                }
-                            }
-                        }
+                    const opts = buildStoreSubOptions(
+                        item.substitutes, item.sub2_type, item.quantity,
+                        (_raw, cleanSub) => victoryResults.find(r => r.barcode === cleanSub),
+                        pricesData
+                    );
+                    if (opts.length > 0) {
+                        subOptions.victory = opts;
+                        victoryTotal = opts[0].total;
+                        victorySource = 'live-substitute';
+                        chosenVictoryCode = opts[0].code || null;
+                        victorySubName = opts[0].name || null;
+                        victorySubRole = opts[0].role;
                     }
                     if (!victoryTotal) {
                         if (victoryLive && victoryLive.outOfStock) {
@@ -1142,6 +1149,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
             let mckTotal = null;
             let mckSource = 'database';
             let mckSubName = null;
+            let mckSubRole = null;
             let mckLive = null;
             if (activeStore === 'machsaneiHashuk') {
                 mckTotal = item.mck_live_total;
@@ -1153,21 +1161,18 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     mckSource = 'live';
                     chosenMCKCode = mckLive.retailerProductId || null;
                 } else {
-                    if (item.substitutes && item.substitutes.length > 0) {
-                        for (const subBarcode of item.substitutes) {
-                            const subItem = pricesData[subBarcode] || pricesData[subBarcode.startsWith('P_') ? subBarcode : `P_${subBarcode}`];
-                            if (subItem) {
-                                const cleanSub = subBarcode.replace('P_', '');
-                                const subLive = mckResults.find(r => r.barcode === cleanSub);
-                                if (subLive && !subLive.outOfStock) {
-                                    mckTotal = subLive.finalTotal;
-                                    mckSource = 'live-substitute';
-                                    chosenMCKCode = subLive.retailerProductId || null;
-                                    mckSubName = subItem.name;
-                                    break;
-                                }
-                            }
-                        }
+                    const opts = buildStoreSubOptions(
+                        item.substitutes, item.sub2_type, item.quantity,
+                        (_raw, cleanSub) => mckResults.find(r => r.barcode === cleanSub),
+                        pricesData
+                    );
+                    if (opts.length > 0) {
+                        subOptions.machsaneiHashuk = opts;
+                        mckTotal = opts[0].total;
+                        mckSource = 'live-substitute';
+                        chosenMCKCode = opts[0].code || null;
+                        mckSubName = opts[0].name || null;
+                        mckSubRole = opts[0].role;
                     }
                     if (!mckTotal) {
                         if (mckLive && mckLive.outOfStock) {
@@ -1193,6 +1198,8 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                 unit_qty: item.unit_qty,
                 unit_type: item.unit_type,
                 substitute_status: item.substitute_status,
+                sub2_type: item.sub2_type,
+                sub_options: subOptions,
                 ai_match: item.ai_match,
                 targetCode: chosenRamiCode,
                 rami_barcode: chosenRamiBarcode,
@@ -1216,6 +1223,10 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                 rami_sub_name: ramiSubName,
                 victory_sub_name: victorySubName,
                 mck_sub_name: mckSubName,
+                shufersal_sub_role: shufersalSubRole,
+                rami_sub_role: ramiSubRole,
+                victory_sub_role: victorySubRole,
+                mck_sub_role: mckSubRole,
                 mck_updated_at: item.mck_updated_at
             };
 
@@ -1236,7 +1247,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
         renderUI();
 
         // ===== RENDER FUNCTION =====
-        function renderUI() {
+        function renderUI(isInitialRender = true, keepDetailsOpen = false) {
             console.log("=== renderUI: Debug Cart Details ===");
             console.log("delivery:", JSON.stringify(delivery), "per day:", JSON.stringify(slotDays));
             console.log("chain answers:", JSON.stringify({ victory: agentDebug, mck: mckDebug, shufersal: shufersalResults.length, ramiLevy: ramiLevyResults.length, storeHealth }));
@@ -1493,7 +1504,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
             statusDiv.innerHTML = 'סיימנו';
 
             const activeEntry = sortable.find(st => st.key === activeStore);
-            if (!saved) logEvent({
+            if (isInitialRender && !saved) logEvent({
                 type: 'comparison',
                 active_store: activeStore,
                 cheapest_store: cheapest ? cheapest.key : activeStore,
@@ -1508,12 +1519,29 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
 
             finalCartToTransfer = inStockItems;
 
-            if (aiOn && aiCount > 0 && !aiNote && aiRemaining !== 0) askAiSubstitutes(aiItems, saved, missingItems.map(i => ({ store: codeStore, code: i.code, name: i.name })));
+            if (keepDetailsOpen) {
+                document.getElementById('detailsContent')?.classList.add('open');
+                document.getElementById('toggleArrow')?.classList.add('open');
+            }
+
+            if (isInitialRender && aiOn && aiCount > 0 && !aiNote && aiRemaining !== 0) {
+                askAiSubstitutes(aiItems, saved, missingItems.map(i => ({ store: codeStore, code: i.code, name: i.name })), settings);
+            }
             document.getElementById('compareAgain')?.addEventListener('click', () => compareCarts(saved, undefined, true));
             document.getElementById('detailsToggle')?.addEventListener('click', () => {
                 document.getElementById('detailsContent').classList.toggle('open');
                 document.getElementById('toggleArrow').classList.toggle('open');
             });
+
+            resultDiv.querySelectorAll('[data-sub-switch]').forEach(btn => btn.addEventListener('click', () => {
+                const targetId = btn.dataset.subItem;
+                const targetStore = btn.dataset.subStore;
+                const targetRole = btn.dataset.subRole;
+                const foundItem = inStockItems.find(i => (i.original_barcode || i.shufersal_code) === targetId);
+                if (foundItem && applySubstituteChoice(foundItem, targetStore, targetRole)) {
+                    renderUI(false, true);
+                }
+            }));
 
             resultDiv.querySelectorAll('[data-bad-sub]').forEach(btn => btn.addEventListener('click', () => {
                 btn.disabled = true;
@@ -1551,7 +1579,7 @@ async function compareCarts(saved, aiNote, bypassCache = false) { // aiNote: the
                     sendCartTo(storeKey, allSources);
                 });
             });
-            if (!saved) saveCartToHistory(activeStore, allSources, Object.fromEntries(sortable.map(st => [st.key, Number(rvShownTotal(st).toFixed(2))])), rawCartItems);
+            if (isInitialRender && !saved) saveCartToHistory(activeStore, allSources, Object.fromEntries(sortable.map(st => [st.key, Number(rvShownTotal(st).toFixed(2))])), rawCartItems);
 
             compareBtn.disabled = false;
         }
@@ -1622,24 +1650,83 @@ async function showAiQuota(remaining) {
     } catch (e) { console.warn('AI quota unknown', e); el.textContent = ''; }
 }
 
-async function askAiSubstitutes(items, saved, unknown = []) {
+async function askAiSubstitutes(items, saved, unknown = [], settings = null) {
     const msg = document.getElementById('aiSubMsg');
     const stores = [['isShufersalMissing', 'shufersal'], ['isRamiMissing', 'rami_levy'], ['isVictoryMissing', 'victory'], ['isMCKMissing', 'machsanei_hashuk']];
     try {
         const { data: { session } } = await sb.auth.getSession();
         if (!session) { loginLink(msg); return; }
+
+        const payloadItems = items.slice(0, 8).map(i => ({
+            barcode: i.original_barcode || i.shufersal_code,
+            name: i.name,
+            missingIn: stores.filter(([flag]) => i[flag]).map(([, s]) => s)
+        }));
+        const payloadUnknown = unknown.slice(0, Math.max(0, 8 - payloadItems.length));
+
+        // Step 1: Ask Gemini to translate missing products into 2 human-shopper Hebrew search queries each
+        msg.textContent = 'מייצר מילות חיפוש חכמות לתחליפים חיים...';
+        let liveCandidates = {};
+        const plan = await aiCall(session, { mode: 'plan_queries', items: payloadItems, unknown: payloadUnknown }).catch(() => ({ ok: false, data: {} }));
+        if (!plan.ok && plan.data?.error === 'daily_limit') {
+            showAiQuota(0);
+            msg.textContent = friendlyError('daily_limit');
+            return;
+        }
+
+        // Step 2: Run live search agents in parallel ONLY on stores where items are missing
+        if (plan.ok && plan.data?.queries && Object.keys(plan.data.queries).length > 0) {
+            const us = settings?.userSettings || {};
+            const searchTasks = buildStoreSearchTasks(plan.data.queries, payloadItems, payloadUnknown, settings);
+            const activeJobs = [];
+            const hitMaps = [];
+
+            if (searchTasks.shufersal.length) {
+                activeJobs.push(fetchInHiddenWindow('https://www.shufersal.co.il/online/he/', agentShufersalLiveSearch, [searchTasks.shufersal])
+                    .then(r => { if (r?.hitsByItem) hitMaps.push(r.hitsByItem); })
+                    .catch(() => {}));
+            }
+            if (searchTasks.ramiLevy.length) {
+                activeJobs.push(fetchInHiddenWindow('https://www.rami-levy.co.il/he', agentRamiLevyLiveSearch, [searchTasks.ramiLevy, us.ramiLevy?.branchId || null])
+                    .then(r => { if (r?.hitsByItem) hitMaps.push(r.hitsByItem); })
+                    .catch(() => {}));
+            }
+            if (searchTasks.victory.length) {
+                const vBranch = (us.victory?.platform === 2 && us.victory.branchId) || null;
+                activeJobs.push(fetchInHiddenWindow('https://www.victoryonline.co.il', agentVictoryLiveSearch, [searchTasks.victory, vBranch])
+                    .then(r => { if (r?.hitsByItem) hitMaps.push(r.hitsByItem); })
+                    .catch(() => {}));
+            }
+            if (searchTasks.machsaneiHashuk.length) {
+                activeJobs.push(fetchInHiddenWindow('https://www.mck.co.il', agentMCKLiveSearch, [searchTasks.machsaneiHashuk, us.machsaneiHashuk?.branchId || null])
+                    .then(r => { if (r?.hitsByItem) hitMaps.push(r.hitsByItem); })
+                    .catch(() => {}));
+            }
+
+            if (activeJobs.length > 0) {
+                msg.textContent = `מחפש תחליפים חיים במלאי של ${activeJobs.length === 1 ? 'רשת אחת' : activeJobs.length + ' רשתות'}...`;
+                await Promise.all(activeJobs);
+                liveCandidates = mergeLiveSearchHits(hitMaps);
+            }
+        }
+
+        // Step 3: Score live + DB candidates via Gemini and persist dual winners (closest + best value)
+        msg.textContent = 'מדרג תוצאות חיות ובוחר הכי דומה והכי משתלם...';
         const { ok, data } = await aiCall(session, {
-            items: items.slice(0, 8).map(i => ({ barcode: i.original_barcode || i.shufersal_code, name: i.name, missingIn: stores.filter(([flag]) => i[flag]).map(([, s]) => s) })),
-            unknown: unknown.slice(0, Math.max(0, 8 - items.length))
+            items: payloadItems,
+            unknown: payloadUnknown,
+            ...(Object.keys(liveCandidates).length ? { liveCandidates } : {})
         });
         showAiQuota(data.remaining);
         if (!ok || !data.ok) { msg.textContent = friendlyError(data.error || 'unavailable'); return; }
         const n = (data.found || []).length;
         if (!n) { msg.textContent = 'ה-AI לא מצא תחליפים מתאימים לסל הזה.'; return; }
         const topPick = data.found?.[0]?.substitutes?.[0];
+        const hasBestValue = (data.found || []).some(f => (f.substitutes || []).some(s => s.role === 'best_value'));
         const scoreHint = topPick?.score ? ` (ציון התאמה ${topPick.score}/100)` : '';
-        msg.textContent = `נמצאו תחליפים ל-${n} מוצרים${scoreHint}. משווים שוב...`;
-        setTimeout(() => compareCarts(saved, `ה-AI מצא תחליפים ל-${n} מוצרים${scoreHint}, והם כבר בהשוואה הזו.`, true), 1500);
+        const dualHint = hasBestValue ? ' — כולל בחירה בין 🎯 הכי דומה ל-💰 הכי משתלם' : '';
+        msg.textContent = `נמצאו תחליפים חיים ל-${n} מוצרים${scoreHint}${dualHint}. משווים שוב...`;
+        setTimeout(() => compareCarts(saved, `ה-AI מצא תחליפים חיים ל-${n} מוצרים${scoreHint}${dualHint}, והם כבר בהשוואה הזו.`, true), 1500);
     } catch (e) {
         console.error(e);
         msg.textContent = friendlyError('unavailable');
@@ -1661,9 +1748,9 @@ function sendCartTo(storeKey, items) {
     };
     const go = (data, url) => chrome.storage.local.set(data, () => openTab(url));
     if (storeKey === 'ramiLevy') {
-        go({ savedCart: items.filter(i => !i.isRamiMissing && (i.targetCode || /^\d{7,14}$/.test(fullEan(i))) && i.quantity > 0).map(i => {
-            const subBc = i.rami_barcode ? String(i.rami_barcode).replace(/^P_/, '').replace(/\D/g, '').replace(/^0+/, '') : '';
-            const barcode = subBc || fullEan(i);
+        const cleanSubBc = i => i.rami_barcode ? String(i.rami_barcode).replace(/^P_/, '').replace(/\D/g, '').replace(/^0+/, '') : '';
+        go({ savedCart: items.filter(i => !i.isRamiMissing && (i.targetCode || /^\d{7,14}$/.test(cleanSubBc(i) || fullEan(i))) && i.quantity > 0).map(i => {
+            const barcode = cleanSubBc(i) || fullEan(i);
             return { ...(i.targetCode ? { targetCode: i.targetCode } : {}), quantity: i.quantity, ...(barcode ? { barcode } : {}) };
         }) }, 'https://www.rami-levy.co.il/he/online/market');
     } else if (storeKey === 'victory') {
@@ -1687,7 +1774,7 @@ function sendCartTo(storeKey, items) {
 }
 
 // ===== MY CARTS (kept on this computer only) =====
-const HISTORY_FIELDS = ['name', 'quantity', 'code', 'shufersal_code', 'targetCode', 'victory_code', 'victory_retailer_id', 'mck_code', 'mck_retailer_id', 'isRamiMissing', 'isVictoryMissing', 'isMCKMissing'];
+const HISTORY_FIELDS = ['name', 'quantity', 'code', 'shufersal_code', 'targetCode', 'rami_barcode', 'victory_code', 'victory_retailer_id', 'mck_code', 'mck_retailer_id', 'isRamiMissing', 'isVictoryMissing', 'isMCKMissing'];
 
 // items: the compared lines with every chain's codes (for "build at"). raw: the cart as scanned (for "compare now").
 async function saveCartToHistory(store, items, totals, raw) {

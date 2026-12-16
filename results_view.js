@@ -102,6 +102,37 @@ function renderAiFeedbackBtn(item, isReplaced) {
     return '';
 }
 
+function renderSubRoleLabel(role) {
+    if (role === 'best_value') return '💰 הכי משתלם';
+    if (role === 'closest') return '🎯 הכי דומה';
+    return 'חלופה';
+}
+
+function renderDualSubChoices(item, opts) {
+    if (!item?.sub_options || typeof item.sub_options !== 'object') return '';
+    const itemId = item.original_barcode || item.shufersal_code || '';
+    if (!itemId) return '';
+    const stores = [
+        { key: 'shufersal', show: opts.showShufersal, label: 'שופרסל', activeRole: item.shufersal_sub_role || 'closest', src: item.shufersal_price_source },
+        { key: 'ramiLevy', show: opts.showRami, label: 'רמי לוי', activeRole: item.rami_sub_role || 'closest', src: item.rami_price_source },
+        { key: 'victory', show: opts.showVictory, label: 'ויקטורי', activeRole: item.victory_sub_role || 'closest', src: item.victory_price_source },
+        { key: 'machsaneiHashuk', show: opts.showMCK, label: 'מחסני השוק', activeRole: item.mck_sub_role || 'closest', src: item.mck_price_source }
+    ];
+    const rows = [];
+    for (const st of stores) {
+        const list = item.sub_options[st.key];
+        if (!st.show || st.src !== 'live-substitute' || !Array.isArray(list) || list.length < 2) continue;
+        const pills = list.map(o => {
+            const isActive = o.role === st.activeRole;
+            const cls = `sub-pill${o.role === 'best_value' ? ' value' : ''}${isActive ? ' active' : ''}`;
+            const title = `${o.name}${o.unitPriceStr ? ` (${o.unitPriceStr})` : ''}`;
+            return `<button type="button" class="${cls}" data-sub-switch="1" data-sub-item="${_rvEsc(itemId)}" data-sub-store="${st.key}" data-sub-role="${_rvEsc(o.role)}" title="${_rvEsc(title)}">${renderSubRoleLabel(o.role)} · <span class="num">${rvMoney(o.total)}</span></button>`;
+        }).join('');
+        rows.push(`<div class="sub-choice-row"><span class="sub-choice-store">${st.label}:</span>${pills}</div>`);
+    }
+    return rows.length ? `<div class="sub-choice-wrap">${rows.join('')}</div>` : '';
+}
+
 function renderDetailsItem(item, opts = {}) {
     const { showShufersal = true, showRami = true, showVictory = true, showMCK = true, isReplaced = false } = opts;
     const subBadge = isSub => (isReplaced && isSub) ? '<span title="הוחלף בתחליף" class="sub-badge">תחליף</span>' : '';
@@ -126,13 +157,15 @@ function renderDetailsItem(item, opts = {}) {
 
     let subDetailHtml = '';
     if (isReplaced) {
+        const fmtTag = role => role === 'best_value' ? ' (💰 הכי משתלם)' : '';
         const parts = [];
-        if (item.shufersal_price_source === 'live-substitute' && item.shufersal_sub_name) parts.push(`שופרסל: הוחלף ב-${_rvEsc(item.shufersal_sub_name)}`);
-        if (item.rami_price_source === 'live-substitute' && item.rami_sub_name) parts.push(`רמי לוי: הוחלף ב-${_rvEsc(item.rami_sub_name)}`);
-        if (item.victory_price_source === 'live-substitute' && item.victory_sub_name) parts.push(`ויקטורי: הוחלף ב-${_rvEsc(item.victory_sub_name)}`);
-        if (item.mck_price_source === 'live-substitute' && item.mck_sub_name) parts.push(`מחסני השוק: הוחלף ב-${_rvEsc(item.mck_sub_name)}`);
-        if (parts.length > 0) {
-            subDetailHtml = `<div class="product-sub-info">${parts.join(' | ')}</div>`;
+        if (item.shufersal_price_source === 'live-substitute' && item.shufersal_sub_name) parts.push(`שופרסל: הוחלף ב-${_rvEsc(item.shufersal_sub_name)}${fmtTag(item.shufersal_sub_role)}`);
+        if (item.rami_price_source === 'live-substitute' && item.rami_sub_name) parts.push(`רמי לוי: הוחלף ב-${_rvEsc(item.rami_sub_name)}${fmtTag(item.rami_sub_role)}`);
+        if (item.victory_price_source === 'live-substitute' && item.victory_sub_name) parts.push(`ויקטורי: הוחלף ב-${_rvEsc(item.victory_sub_name)}${fmtTag(item.victory_sub_role)}`);
+        if (item.mck_price_source === 'live-substitute' && item.mck_sub_name) parts.push(`מחסני השוק: הוחלף ב-${_rvEsc(item.mck_sub_name)}${fmtTag(item.mck_sub_role)}`);
+        const choicesHtml = renderDualSubChoices(item, { showShufersal, showRami, showVictory, showMCK });
+        if (parts.length > 0 || choicesHtml) {
+            subDetailHtml = `<div class="product-sub-info">${parts.join(' | ')}${choicesHtml}</div>`;
         }
     }
 

@@ -17,7 +17,8 @@
     "*://*.victory.co.il/*",
     "*://*.shufersal.co.il/*",
     "*://*.mck.co.il/*",
-    "*://*.supabase.co/*"
+    "*://*.supabase.co/*",
+    "https://supermarket-compare-81306.web.app/*"
   ],
   "content_security_policy": {
     "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self' https://*.supabase.co https://nominatim.openstreetmap.org https://*.rami-levy.co.il https://*.shufersal.co.il https://*.victoryonline.co.il https://*.victory.co.il https://*.mck.co.il"
